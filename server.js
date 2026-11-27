@@ -8,9 +8,14 @@ import crypto from 'crypto';
 import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import { supabase } from './supabase.js';
+import { OAuth2Client } from 'google-auth-library';
 
 dotenv.config();
 
+const googleClient = new OAuth2Client(
+  process.env.GOOGLE_CLIENT_ID
+);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -31,30 +36,45 @@ app.use(express.static(publicDir));
 app.use('/node_modules', express.static(path.join(__dirname, 'node_modules')));
 
 // Real-time Database files for tracking users and sessions
+
+
+
+// Database JSON lokal hanya untuk lingkungan development.
 const dataDir = path.join(__dirname, 'data');
-if (!fs.existsSync(dataDir)) {
-  fs.mkdirSync(dataDir, { recursive: true });
-}
 const usersFilePath = path.join(dataDir, 'users_realtime.json');
 const sessionsFilePath = path.join(dataDir, 'sessions_history.json');
 
-// Keras model directories (ready for TF.js model.json or Python .h5 / .keras)
+// Direktori model AI
 const kerasPublicDir = path.join(publicDir, 'models', 'keras');
 const kerasRawDir = path.join(__dirname, 'models', 'keras_raw');
-if (!fs.existsSync(kerasPublicDir)) {
-  fs.mkdirSync(kerasPublicDir, { recursive: true });
-}
-if (!fs.existsSync(kerasRawDir)) {
-  fs.mkdirSync(kerasRawDir, { recursive: true });
+
+// Jangan membuat atau menulis file lokal ketika berjalan di Vercel.
+if (!process.env.VERCEL) {
+  if (!fs.existsSync(publicDir)) {
+    fs.mkdirSync(publicDir, { recursive: true });
+  }
+
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
+  }
+
+  if (!fs.existsSync(kerasPublicDir)) {
+    fs.mkdirSync(kerasPublicDir, { recursive: true });
+  }
+
+  if (!fs.existsSync(kerasRawDir)) {
+    fs.mkdirSync(kerasRawDir, { recursive: true });
+  }
+
+  if (!fs.existsSync(usersFilePath)) {
+    fs.writeFileSync(usersFilePath, '[]', 'utf8');
+  }
+
+  if (!fs.existsSync(sessionsFilePath)) {
+    fs.writeFileSync(sessionsFilePath, '[]', 'utf8');
+  }
 }
 
-// Ensure database files exist
-if (!fs.existsSync(usersFilePath)) {
-  fs.writeFileSync(usersFilePath, '[]', 'utf8');
-}
-if (!fs.existsSync(sessionsFilePath)) {
-  fs.writeFileSync(sessionsFilePath, '[]', 'utf8');
-}
 
 function readUsersData() {
   try {
@@ -119,6 +139,29 @@ function sanitizeUser(user) {
   return safeUser;
 }
 
+function mapSupabaseUser(row) {
+  if (!row) return null;
+
+  return {
+    id: row.id,
+    name: row.name,
+    email: row.email,
+    age: row.age,
+    avatar: row.avatar,
+    picture: row.picture,
+    authProvider: row.auth_provider,
+    googleSub: row.google_sub,
+    passwordSalt: row.password_salt,
+    passwordHash: row.password_hash,
+    totalPoints: row.total_points ?? 0,
+    scannedAnimals: row.scanned_animals ?? [],
+    badges: row.badges ?? [],
+    registeredAt: row.registered_at,
+    lastActive: row.last_active,
+    sessionsCount: row.sessions_count ?? 0
+  };
+}
+
 function generateUserIdFromEmailOrName(email, name) {
   if (email && email.trim()) {
     return 'user_' + email.trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
@@ -179,8 +222,10 @@ function getKerasStatusPayload() {
     engine: 'keras',
     tfjsReady: hasTfjsModel,
     tfjsModelUrl: hasTfjsModel ? '/models/keras/model.json' : null,
-    pythonModelReady: Boolean(pythonModelPath),
-    pythonModelName: pythonModelPath ? path.basename(pythonModelPath) : null,
+    pythonModelReady: !process.env.VERCEL && Boolean(pythonModelPath),
+pythonModelName: !process.env.VERCEL && pythonModelPath
+  ? path.basename(pythonModelPath)
+  : null,
     labelsUrl: '/models/keras/labels.json',
     labels
   };
@@ -534,7 +579,8 @@ app.get('/api/auth/config', (req, res) => {
   });
 });
 
-app.post('/api/auth/register', (req, res) => {
+
+app.post('/api/auth/register', async (req, res) => {
   try {
     const { name, age, email, password, avatar = '🦁' } = req.body;
     const cleanName = (name || '').trim();
@@ -544,21 +590,33 @@ app.post('/api/auth/register', (req, res) => {
     if (!cleanName) {
       return res.status(400).json({ error: 'Nama lengkap wajib diisi.' });
     }
+
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       return res.status(400).json({ error: 'Format email tidak valid.' });
     }
+
     if (!password || password.length < 6) {
       return res.status(400).json({ error: 'Kata sandi minimal 6 karakter.' });
     }
 
-    const users = readUsersData();
-    const duplicate = users.find((u) => (u.email || '').toLowerCase() === cleanEmail);
-    if (duplicate) {
-      return res.status(409).json({ error: 'Email sudah terdaftar. Silakan login menggunakan email dan kata sandi Anda.' });
+    // Periksa apakah email sudah terdaftar di Supabase
+    const { data: existingUser, error: checkError } = await supabase
+      .from('users')
+      .select('id')
+      .eq('email', cleanEmail)
+      .maybeSingle();
+
+    if (checkError) throw checkError;
+
+    if (existingUser) {
+      return res.status(409).json({
+        error: 'Email sudah terdaftar. Silakan login menggunakan email dan kata sandi Anda.'
+      });
     }
 
     const { salt, hash } = hashPassword(password);
     const now = new Date().toISOString();
+
     const newUser = {
       id: generateUserIdFromEmailOrName(cleanEmail, cleanName),
       name: cleanName,
@@ -576,164 +634,316 @@ app.post('/api/auth/register', (req, res) => {
       sessionsCount: 0
     };
 
-    users.push(newUser);
-    writeUsersData(users);
+    // Simpan ke format kolom Supabase
+    const { data: savedRow, error: insertError } = await supabase
+      .from('users')
+      .insert({
+        id: newUser.id,
+        name: newUser.name,
+        email: newUser.email,
+        age: newUser.age,
+        avatar: newUser.avatar,
+        auth_provider: newUser.authProvider,
+        password_salt: newUser.passwordSalt,
+        password_hash: newUser.passwordHash,
+        total_points: newUser.totalPoints,
+        scanned_animals: newUser.scannedAnimals,
+        badges: newUser.badges,
+        registered_at: newUser.registeredAt,
+        last_active: newUser.lastActive,
+        sessions_count: newUser.sessionsCount
+      })
+      .select()
+      .single();
 
-    logTerminalAuth('DAFTAR AKUN BARU (EMAIL)', newUser, `Umur: ${cleanAge} tahun`);
+    if (insertError) {
+      if (insertError.code === '23505') {
+        return res.status(409).json({
+          error: 'Email atau akun sudah terdaftar.'
+        });
+      }
+      throw insertError;
+    }
+
+    const savedUser = mapSupabaseUser(savedRow);
+
+    logTerminalAuth(
+      'DAFTAR AKUN BARU (EMAIL)',
+      savedUser,
+      `Umur: ${cleanAge} tahun`
+    );
 
     res.status(201).json({
       isNewUser: true,
       message: 'Akun berhasil didaftarkan dan tersimpan!',
-      user: sanitizeUser(newUser)
+      user: sanitizeUser(savedUser)
     });
+
   } catch (err) {
     console.error('Error /api/auth/register:', err);
-    res.status(500).json({ error: 'Gagal mendaftarkan akun', details: err.message });
+    res.status(500).json({
+      error: 'Gagal mendaftarkan akun',
+      details: err.message
+    });
   }
 });
 
-app.post('/api/auth/login', (req, res) => {
+
+
+app.post('/api/auth/login', async (req, res) => {
   try {
     const { email, password } = req.body;
     const cleanEmail = (email || '').trim().toLowerCase();
 
     if (!cleanEmail || !password) {
-      return res.status(400).json({ error: 'Email dan kata sandi wajib diisi.' });
+      return res.status(400).json({
+        error: 'Email dan kata sandi wajib diisi.'
+      });
     }
 
-    const users = readUsersData();
-    const user = users.find((u) => (u.email || '').toLowerCase() === cleanEmail);
+    const { data: userRow, error: fetchError } = await supabase
+      .from('users')
+      .select('*')
+      .eq('email', cleanEmail)
+      .maybeSingle();
 
-    if (!user) {
-      return res.status(401).json({ error: 'Email belum terdaftar. Silakan klik tombol Daftar terlebih dahulu.' });
+    if (fetchError) throw fetchError;
+
+    if (!userRow) {
+      return res.status(401).json({
+        error: 'Email belum terdaftar. Silakan klik tombol Daftar terlebih dahulu.'
+      });
     }
+
+    const user = mapSupabaseUser(userRow);
 
     if (user.authProvider === 'google' && !user.passwordHash) {
-      return res.status(400).json({ error: 'Akun ini terdaftar via Google. Silakan gunakan tombol Login dengan Google.' });
+      return res.status(400).json({
+        error: 'Akun ini terdaftar via Google. Silakan gunakan tombol Login dengan Google.'
+      });
     }
 
-    const isMatch = verifyPassword(password, user.passwordSalt, user.passwordHash);
+    const isMatch = verifyPassword(
+      password,
+      user.passwordSalt,
+      user.passwordHash
+    );
+
     if (!isMatch) {
-      console.log(`[AUTH TERMINAL LOG] GAGAL LOGIN (Password salah) untuk email: ${cleanEmail}`);
-      return res.status(401).json({ error: 'Kata sandi salah. Silakan periksa kembali.' });
+      console.log(
+        `[AUTH TERMINAL LOG] GAGAL LOGIN (Password salah) untuk email: ${cleanEmail}`
+      );
+
+      return res.status(401).json({
+        error: 'Kata sandi salah. Silakan periksa kembali.'
+      });
     }
 
-    user.lastActive = new Date().toISOString();
-    writeUsersData(users);
+    const now = new Date().toISOString();
 
-    logTerminalAuth('LOGIN BERHASIL (EMAIL & KATA SANDI)', user, `Total Poin: ${user.totalPoints || 0}`);
+    const { error: updateError } = await supabase
+      .from('users')
+      .update({ last_active: now })
+      .eq('id', user.id);
 
-    res.json({
+    if (updateError) throw updateError;
+
+    user.lastActive = now;
+
+    logTerminalAuth(
+      'LOGIN BERHASIL (EMAIL & KATA SANDI)',
+      user,
+      `Total Poin: ${user.totalPoints || 0}`
+    );
+
+    return res.json({
       message: 'Login berhasil! Selamat datang kembali.',
       user: sanitizeUser(user)
     });
   } catch (err) {
     console.error('Error /api/auth/login:', err);
-    res.status(500).json({ error: 'Gagal melakukan login', details: err.message });
+
+    return res.status(500).json({
+      error: 'Gagal melakukan login',
+      details: err.message
+    });
   }
 });
+
+
 
 app.post('/api/auth/google', async (req, res) => {
   try {
-    const { credential, email: localEmail, name: localName, avatar = '🦁', mode } = req.body;
-    const googleClientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
+    const { credential, avatar = '🦁' } = req.body || {};
 
-    let googleProfile = null;
-
-    if (credential) {
-      // Verify real Google ID token via Google tokeninfo endpoint
-      const verifyRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`);
-      if (!verifyRes.ok) {
-        return res.status(401).json({ error: 'Token Google tidak valid atau sudah kedaluwarsa.' });
-      }
-      const payload = await verifyRes.json();
-      if (googleClientId && payload.aud !== googleClientId) {
-        return res.status(401).json({ error: 'Google Client ID tidak cocok.' });
-      }
-      googleProfile = {
-        email: (payload.email || '').toLowerCase(),
-        name: payload.name || payload.email?.split('@')[0] || 'Pengguna Google',
-        picture: payload.picture || null,
-        googleSub: payload.sub,
-        authProvider: 'google'
-      };
-    } else if (!googleClientId && mode === 'local_google') {
-      // Local fallback Google account picker when GOOGLE_CLIENT_ID is not yet configured in .env
-      const cleanEmail = (localEmail || '').trim().toLowerCase();
-      const cleanName = (localName || '').trim();
-      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-        return res.status(400).json({ error: 'Masukkan alamat email Google yang valid.' });
-      }
-      googleProfile = {
-        email: cleanEmail,
-        name: cleanName || cleanEmail.split('@')[0],
-        picture: null,
-        googleSub: 'local_' + crypto.createHash('md5').update(cleanEmail).digest('hex').slice(0, 12),
-        authProvider: 'google-local'
-      };
-    } else {
-      return res.status(400).json({ error: 'Kredensial Google tidak ditemukan.' });
+    if (!credential) {
+      return res.status(400).json({
+        error: 'Token Google tidak ditemukan.'
+      });
     }
 
-    const users = readUsersData();
-    let user = users.find((u) => (u.email || '').toLowerCase() === googleProfile.email);
+    if (!process.env.GOOGLE_CLIENT_ID) {
+      return res.status(500).json({
+        error: 'Konfigurasi Google Client ID belum tersedia.'
+      });
+    }
+
+    // Verifikasi token dari Google
+    const ticket = await googleClient.verifyIdToken({
+      idToken: credential,
+      audience: process.env.GOOGLE_CLIENT_ID
+    });
+
+    const googlePayload = ticket.getPayload();
+
+    if (
+      !googlePayload ||
+      !googlePayload.sub ||
+      !googlePayload.email ||
+      googlePayload.email_verified !== true
+    ) {
+      return res.status(401).json({
+        error: 'Identitas akun Google tidak valid atau belum terverifikasi.'
+      });
+    }
+
+    const googleSub = googlePayload.sub;
+    const cleanEmail = googlePayload.email.trim().toLowerCase();
+    const cleanName = googlePayload.name || cleanEmail.split('@')[0];
+    const picture = googlePayload.picture || null;
     const now = new Date().toISOString();
-    let isNewUser = false;
 
-    if (user) {
-      user.lastActive = now;
-      user.authProvider = googleProfile.authProvider;
-      if (googleProfile.picture) user.picture = googleProfile.picture;
-      if (googleProfile.googleSub) user.googleSub = googleProfile.googleSub;
+    // Cari akun berdasarkan Google ID terlebih dahulu
+    const { data: googleUserRow, error: googleSearchError } =
+      await supabase
+        .from('users')
+        .select('*')
+        .eq('google_sub', googleSub)
+        .maybeSingle();
+
+    if (googleSearchError) throw googleSearchError;
+
+    let savedUser;
+
+    if (googleUserRow) {
+      // Akun Google sudah pernah login
+      const { data: updatedRow, error: updateError } =
+        await supabase
+          .from('users')
+          .update({
+            last_active: now
+          })
+          .eq('id', googleUserRow.id)
+          .select()
+          .single();
+
+      if (updateError) throw updateError;
+
+      savedUser = mapSupabaseUser(updatedRow);
+
     } else {
-      isNewUser = true;
-      user = {
-        id: generateUserIdFromEmailOrName(googleProfile.email, googleProfile.name),
-        name: googleProfile.name,
-        email: googleProfile.email,
-        age: 15,
-        avatar,
-        picture: googleProfile.picture,
-        googleSub: googleProfile.googleSub,
-        authProvider: googleProfile.authProvider,
-        totalPoints: 0,
-        scannedAnimals: [],
-        badges: [],
-        registeredAt: now,
-        lastActive: now,
-        sessionsCount: 0
-      };
-      users.push(user);
-    }
+      // Periksa apakah email sudah terdaftar
+      const { data: existingEmailUser, error: emailError } =
+        await supabase
+          .from('users')
+          .select('*')
+          .eq('email', cleanEmail)
+          .maybeSingle();
 
-    writeUsersData(users);
+      if (emailError) throw emailError;
+
+      if (existingEmailUser) {
+        // Hubungkan Google ke akun lama dengan email terverifikasi.
+        // Password dan metode login email tetap dipertahankan.
+        const { data: updatedRow, error: updateError } =
+          await supabase
+            .from('users')
+            .update({
+              google_sub: googleSub,
+              picture,
+              last_active: now
+            })
+            .eq('id', existingEmailUser.id)
+            .select()
+            .single();
+
+        if (updateError) throw updateError;
+
+        savedUser = mapSupabaseUser(updatedRow);
+
+      } else {
+        // Buat akun Google baru
+        const newUser = {
+          id: `google_${googleSub}`,
+          name: cleanName,
+          email: cleanEmail,
+          age: 15,
+          avatar,
+          picture,
+          authProvider: 'google',
+          googleSub,
+          passwordSalt: null,
+          passwordHash: null,
+          totalPoints: 0,
+          scannedAnimals: [],
+          badges: [],
+          registeredAt: now,
+          lastActive: now,
+          sessionsCount: 0
+        };
+
+        const { data: insertedRow, error: insertError } =
+          await supabase
+            .from('users')
+            .insert({
+              id: newUser.id,
+              name: newUser.name,
+              email: newUser.email,
+              age: newUser.age,
+              avatar: newUser.avatar,
+              picture: newUser.picture,
+              auth_provider: newUser.authProvider,
+              google_sub: newUser.googleSub,
+              password_salt: null,
+              password_hash: null,
+              total_points: 0,
+              scanned_animals: [],
+              badges: [],
+              registered_at: now,
+              last_active: now,
+              sessions_count: 0
+            })
+            .select()
+            .single();
+
+        if (insertError) throw insertError;
+
+        savedUser = mapSupabaseUser(insertedRow);
+      }
+    }
 
     logTerminalAuth(
-      isNewUser ? 'DAFTAR & LOGIN GOOGLE' : 'LOGIN BERHASIL (GOOGLE)',
-      user,
-      `Mode: ${googleProfile.authProvider} | Poin: ${user.totalPoints || 0}`
+      'LOGIN BERHASIL (GOOGLE)',
+      savedUser,
+      `Total Poin: ${savedUser.totalPoints || 0}`
     );
 
-    res.json({
-      isNewUser,
-      message: isNewUser ? 'Akun Google berhasil didaftarkan!' : 'Login Google berhasil!',
-      user: sanitizeUser(user)
+    return res.json({
+      success: true,
+      isNewUser: !googleUserRow,
+      message: 'Login dengan Google berhasil!',
+      user: sanitizeUser(savedUser)
     });
+
   } catch (err) {
     console.error('Error /api/auth/google:', err);
-    res.status(500).json({ error: 'Gagal login dengan Google', details: err.message });
+
+    return res.status(401).json({
+      error: 'Gagal login dengan Google. Silakan coba kembali.'
+    });
   }
 });
 
-app.post('/api/auth/logout', (req, res) => {
-  const { userId, name, email, authProvider } = req.body || {};
-  logTerminalAuth(
-    'LOGOUT AKUN',
-    { id: userId, name: name || 'Pemain', email: email || '-', authProvider: authProvider || 'session' },
-    'Sesi pengguna diakhiri oleh user'
-  );
-  res.json({ success: true, message: 'Berhasil logout dari akun.' });
-});
 
 // =========================================================================
 // KERAS MODEL API ENDPOINTS (REPLACES YOLO)
@@ -744,6 +954,13 @@ app.get('/api/keras/status', (req, res) => {
 });
 
 app.post('/api/keras/predict', async (req, res) => {
+  if (process.env.VERCEL) {
+    return res.status(503).json({
+      available: false,
+      reason: 'Prediksi Python tidak tersedia di Vercel. Gunakan TensorFlow.js di browser.'
+    });
+  }
+
   const modelPath = findPythonKerasModel();
   const labelsPath = path.join(kerasPublicDir, 'labels.json');
 
@@ -777,7 +994,7 @@ app.post('/api/keras/predict', async (req, res) => {
       py.on('close', (code) => {
         try {
           if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
-        } catch (e) {}
+        } catch (e) { }
 
         if (code !== 0) {
           return resolve({ available: false, reason: stderr.trim() || stdout.trim() || `Python exited with code ${code}` });
@@ -795,7 +1012,7 @@ app.post('/api/keras/predict', async (req, res) => {
       py.on('error', (err) => {
         try {
           if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
-        } catch (e) {}
+        } catch (e) { }
         resolve({ available: false, reason: err.message });
       });
     });
@@ -804,7 +1021,7 @@ app.post('/api/keras/predict', async (req, res) => {
   } catch (err) {
     try {
       if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
-    } catch (e) {}
+    } catch (e) { }
     res.status(500).json({ available: false, error: err.message });
   }
 });
@@ -929,16 +1146,20 @@ KEMBALIKAN HANYA JSON MURNI tanpa markdown backticks:
   }
 });
 
+
 // =========================================================================
-// REAL-TIME USER & LEADERBOARD DATABASE ENDPOINTS
+// REAL-TIME USER & LEADERBOARD DATABASE ENDPOINTS (SUPABASE)
 // =========================================================================
 
-// Legacy compatibility endpoint
-app.post('/api/users/register', (req, res) => {
+// Legacy compatibility endpoint - Register Guest User
+app.post('/api/users/register', async (req, res) => {
   try {
     const { name, age, email, avatar = '🦁' } = req.body;
+
     if (!name || !name.trim()) {
-      return res.status(400).json({ error: 'Nama pemain wajib diisi' });
+      return res.status(400).json({
+        error: 'Nama pemain wajib diisi'
+      });
     }
 
     const cleanName = name.trim();
@@ -946,25 +1167,48 @@ app.post('/api/users/register', (req, res) => {
     const cleanAge = parseInt(age, 10) || 12;
     const userId = generateUserIdFromEmailOrName(cleanEmail, cleanName);
 
-    const users = readUsersData();
-    let existingUser = users.find((u) =>
+    // Ambil data pengguna dari Supabase
+    const { data: users, error: fetchError } = await supabase
+      .from('users')
+      .select('*');
+
+    if (fetchError) throw fetchError;
+
+    // Periksa apakah pengguna sudah terdaftar
+    const existingRow = users.find((u) =>
       u.id === userId ||
       (cleanEmail && (u.email || '').toLowerCase() === cleanEmail) ||
-      u.name.toLowerCase() === cleanName.toLowerCase()
+      (u.name || '').toLowerCase() === cleanName.toLowerCase()
     );
 
-    if (existingUser) {
-      existingUser.age = cleanAge;
-      existingUser.lastActive = new Date().toISOString();
-      writeUsersData(users);
-      logTerminalAuth('SESI LANJUTAN', existingUser);
+    if (existingRow) {
+      const existingUser = mapSupabaseUser(existingRow);
+      const now = new Date().toISOString();
+
+      const { data: updatedRow, error: updateError } = await supabase
+        .from('users')
+        .update({
+          age: cleanAge,
+          last_active: now
+        })
+        .eq('id', existingUser.id)
+        .select()
+        .single();
+
+      if (updateError) throw updateError;
+
+      const updatedUser = mapSupabaseUser(updatedRow);
+
+      logTerminalAuth('SESI LANJUTAN', updatedUser);
 
       return res.json({
         isNewUser: false,
         message: 'Selamat datang kembali!',
-        user: sanitizeUser(existingUser)
+        user: sanitizeUser(updatedUser)
       });
     }
+
+    const now = new Date().toISOString();
 
     const newUser = {
       id: userId,
@@ -976,42 +1220,108 @@ app.post('/api/users/register', (req, res) => {
       totalPoints: 0,
       scannedAnimals: [],
       badges: [],
-      registeredAt: new Date().toISOString(),
-      lastActive: new Date().toISOString(),
+      registeredAt: now,
+      lastActive: now,
       sessionsCount: 0
     };
 
-    users.push(newUser);
-    writeUsersData(users);
-    logTerminalAuth('PENGGUNA BARU TERDAFTAR', newUser, `Umur: ${cleanAge} tahun`);
+    const { data: savedRow, error: insertError } = await supabase
+      .from('users')
+      .insert({
+        id: newUser.id,
+        name: newUser.name,
+        email: newUser.email,
+        age: newUser.age,
+        avatar: newUser.avatar,
+        auth_provider: newUser.authProvider,
+        total_points: newUser.totalPoints,
+        scanned_animals: newUser.scannedAnimals,
+        badges: newUser.badges,
+        registered_at: newUser.registeredAt,
+        last_active: newUser.lastActive,
+        sessions_count: newUser.sessionsCount
+      })
+      .select()
+      .single();
 
-    res.json({
+    if (insertError) {
+      if (insertError.code === '23505') {
+        return res.status(409).json({
+          error: 'Akun sudah terdaftar.'
+        });
+      }
+      throw insertError;
+    }
+
+    const savedUser = mapSupabaseUser(savedRow);
+
+    logTerminalAuth(
+      'PENGGUNA BARU TERDAFTAR',
+      savedUser,
+      `Umur: ${cleanAge} tahun`
+    );
+
+    return res.status(201).json({
       isNewUser: true,
       message: 'Pengguna baru berhasil didaftarkan!',
-      user: sanitizeUser(newUser)
+      user: sanitizeUser(savedUser)
     });
+
   } catch (err) {
     console.error('Error /api/users/register:', err);
-    res.status(500).json({ error: 'Gagal mendaftarkan pengguna', details: err.message });
+
+    return res.status(500).json({
+      error: 'Gagal mendaftarkan pengguna',
+      details: err.message
+    });
   }
 });
 
-// API: Update user points and unlock animal badge in real-time
-app.post('/api/users/update-points', (req, res) => {
+
+// API: Update user points and unlock animal badge in Supabase
+app.post('/api/users/update-points', async (req, res) => {
   try {
-    const { userId, email, name, pointsEarned = 0, animalKey, animalName } = req.body;
+    const {
+      userId,
+      email,
+      name,
+      pointsEarned = 0,
+      animalKey,
+      animalName
+    } = req.body;
+
     const cleanName = (name || '').trim();
     const cleanEmail = (email || '').trim().toLowerCase();
     const cleanId = userId || generateUserIdFromEmailOrName(cleanEmail, cleanName);
 
-    const users = readUsersData();
-    let user = users.find((u) =>
+    const points = Number(pointsEarned);
+
+    if (!Number.isFinite(points) || points < 0) {
+      return res.status(400).json({
+        error: 'Jumlah poin tidak valid.'
+      });
+    }
+
+    // Cari pengguna di Supabase
+    const { data: users, error: fetchError } = await supabase
+      .from('users')
+      .select('*');
+
+    if (fetchError) throw fetchError;
+
+    let userRow = users.find((u) =>
       u.id === cleanId ||
       (cleanEmail && (u.email || '').toLowerCase() === cleanEmail) ||
-      (cleanName && u.name.toLowerCase() === cleanName.toLowerCase())
+      (cleanName && (u.name || '').toLowerCase() === cleanName.toLowerCase())
     );
 
-    if (!user) {
+    let user;
+
+    if (userRow) {
+      user = mapSupabaseUser(userRow);
+    } else {
+      const now = new Date().toISOString();
+
       user = {
         id: cleanId,
         name: cleanName || 'Pemain Satwa',
@@ -1022,117 +1332,226 @@ app.post('/api/users/update-points', (req, res) => {
         totalPoints: 0,
         scannedAnimals: [],
         badges: [],
-        registeredAt: new Date().toISOString(),
-        lastActive: new Date().toISOString(),
+        registeredAt: now,
+        lastActive: now,
         sessionsCount: 0
       };
-      users.push(user);
     }
 
-    user.totalPoints = (user.totalPoints || 0) + pointsEarned;
+    // Perbarui poin dan aktivitas pengguna
+    user.totalPoints = (user.totalPoints || 0) + points;
     user.lastActive = new Date().toISOString();
     user.sessionsCount = (user.sessionsCount || 0) + 1;
 
     if (animalKey) {
-      if (!Array.isArray(user.scannedAnimals)) user.scannedAnimals = [];
-      if (!Array.isArray(user.badges)) user.badges = [];
+      if (!Array.isArray(user.scannedAnimals)) {
+        user.scannedAnimals = [];
+      }
+
+      if (!Array.isArray(user.badges)) {
+        user.badges = [];
+      }
 
       if (!user.scannedAnimals.includes(animalKey)) {
         user.scannedAnimals.push(animalKey);
       }
+
       if (!user.badges.includes(animalKey)) {
         user.badges.push(animalKey);
       }
     }
 
-    writeUsersData(users);
+    // Simpan perubahan pengguna ke Supabase
+    const userData = {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      age: user.age,
+      avatar: user.avatar,
+      picture: user.picture || null,
+      auth_provider: user.authProvider,
+      google_sub: user.googleSub || null,
+      total_points: user.totalPoints,
+      scanned_animals: user.scannedAnimals,
+      badges: user.badges,
+      registered_at: user.registeredAt,
+      last_active: user.lastActive,
+      sessions_count: user.sessionsCount
+    };
 
-    appendSessionData({
-      timestamp: new Date().toISOString(),
-      userId: user.id,
-      userName: user.name,
-      userEmail: user.email || '-',
-      userAge: user.age,
-      animalKey,
-      animalName,
-      pointsEarned,
-      newTotalScore: user.totalPoints
-    });
+    const { data: savedRow, error: saveError } = await supabase
+      .from('users')
+      .upsert(userData, { onConflict: 'id' })
+      .select()
+      .single();
 
-    console.log(`[Database Realtime] Poin diperbarui: "${user.name}" (${user.email || '-'}) +${pointsEarned} Pts (Total: ${user.totalPoints} Pts)`);
+    if (saveError) throw saveError;
 
-    res.json({
+    const savedUser = mapSupabaseUser(savedRow);
+
+    // Simpan riwayat permainan ke Supabase
+    const { error: sessionError } = await supabase
+      .from('game_sessions')
+      .insert({
+        timestamp: new Date().toISOString(),
+        user_id: savedUser.id,
+        user_name: savedUser.name,
+        user_email: savedUser.email || '-',
+        user_age: savedUser.age,
+        animal_key: animalKey || null,
+        animal_name: animalName || null,
+        points_earned: points,
+        new_total_score: savedUser.totalPoints
+      });
+
+    if (sessionError) throw sessionError;
+
+    console.log(
+      `[Database Supabase] Poin diperbarui: "${savedUser.name}" (${savedUser.email || '-'}) +${points} Pts (Total: ${savedUser.totalPoints} Pts)`
+    );
+
+    return res.json({
       success: true,
-      user: sanitizeUser(user)
+      user: sanitizeUser(savedUser)
     });
+
   } catch (err) {
     console.error('Error /api/users/update-points:', err);
-    res.status(500).json({ error: 'Gagal memperbarui poin', details: err.message });
+
+    return res.status(500).json({
+      error: 'Gagal memperbarui poin',
+      details: err.message
+    });
   }
 });
 
-// API: Get all users & realtime leaderboard
-app.get('/api/users/all', (req, res) => {
+
+// API: Get all users & realtime leaderboard from Supabase
+app.get('/api/users/all', async (req, res) => {
   try {
-    const users = readUsersData().map(sanitizeUser);
-    users.sort((a, b) => (b.totalPoints || 0) - (a.totalPoints || 0));
-    res.json({
+    const { data, error } = await supabase
+      .from('users')
+      .select('*')
+      .order('total_points', { ascending: false });
+
+    if (error) throw error;
+
+    const users = data.map((row) =>
+      sanitizeUser(mapSupabaseUser(row))
+    );
+
+    return res.json({
       totalUsers: users.length,
       users
     });
+
   } catch (err) {
-    res.status(500).json({ error: 'Gagal memuat daftar pengguna' });
+    console.error('Error /api/users/all:', err);
+
+    return res.status(500).json({
+      error: 'Gagal memuat daftar pengguna',
+      details: err.message
+    });
   }
 });
 
-// API: Real-time Admin Report (JSON summary for monitoring)
-app.get('/api/admin/report', (req, res) => {
-  const users = readUsersData().map(sanitizeUser);
-  const sessions = readSessionsData();
-  users.sort((a, b) => (b.totalPoints || 0) - (a.totalPoints || 0));
 
-  res.json({
-    appName: "AI Animal Face Detector & 3D Animal Companion",
-    databaseFile: "data/users_realtime.json",
-    sessionsFile: "data/sessions_history.json",
-    totalPlayers: users.length,
-    totalGameSessions: sessions.length,
-    leaderboard: users.map((u, idx) => ({
-      rank: idx + 1,
-      name: u.name,
-      email: u.email || '-',
-      authProvider: u.authProvider || 'email',
-      avatar: u.avatar || '🦁',
-      age: u.age,
-      totalPoints: u.totalPoints,
-      unlockedBadges: u.badges || [],
-      badgesCount: (u.badges || []).length,
-      registeredAt: u.registeredAt,
-      lastActive: u.lastActive
-    })),
-    recentSessions: sessions.slice(0, 20)
-  });
+// API: Real-time Admin Report from Supabase
+app.get('/api/admin/report', async (req, res) => {
+  try {
+    // Ambil seluruh pengguna
+    const { data: userRows, error: usersError } = await supabase
+      .from('users')
+      .select('*')
+      .order('total_points', { ascending: false });
+
+    if (usersError) throw usersError;
+
+    // Ambil seluruh riwayat permainan
+    const { data: sessionRows, error: sessionsError } = await supabase
+      .from('game_sessions')
+      .select('*')
+      .order('timestamp', { ascending: false });
+
+    if (sessionsError) throw sessionsError;
+
+    const users = userRows.map((row) =>
+      sanitizeUser(mapSupabaseUser(row))
+    );
+
+    const sessions = sessionRows.map((session) => ({
+      timestamp: session.timestamp,
+      userId: session.user_id,
+      userName: session.user_name,
+      userEmail: session.user_email,
+      userAge: session.user_age,
+      animalKey: session.animal_key,
+      animalName: session.animal_name,
+      pointsEarned: session.points_earned,
+      newTotalScore: session.new_total_score
+    }));
+
+    return res.json({
+      appName: 'AI Animal Face Detector & 3D Animal Companion',
+      databaseFile: 'Supabase: public.users',
+      sessionsFile: 'Supabase: public.game_sessions',
+      totalPlayers: users.length,
+      totalGameSessions: sessions.length,
+
+      leaderboard: users.map((u, idx) => ({
+        rank: idx + 1,
+        name: u.name,
+        email: u.email || '-',
+        authProvider: u.authProvider || 'email',
+        avatar: u.avatar || '🦁',
+        age: u.age,
+        totalPoints: u.totalPoints,
+        unlockedBadges: u.badges || [],
+        badgesCount: (u.badges || []).length,
+        registeredAt: u.registeredAt,
+        lastActive: u.lastActive
+      })),
+
+      recentSessions: sessions.slice(0, 20)
+    });
+
+  } catch (err) {
+    console.error('Error /api/admin/report:', err);
+
+    return res.status(500).json({
+      error: 'Gagal memuat laporan admin',
+      details: err.message
+    });
+  }
 });
+
 
 // Fallback route for Single Page Application
 app.use((req, res) => {
   res.sendFile(path.join(publicDir, 'index.html'));
 });
 
-app.listen(PORT, () => {
-  const kerasStatus = getKerasStatusPayload();
-  const kerasLabel = kerasStatus.tfjsReady
-    ? 'TF.js Browser (model.json READY)'
-    : kerasStatus.pythonModelReady
-      ? `Python Keras (${kerasStatus.pythonModelName})`
-      : 'STANDBY (menunggu file model di public/models/keras/)';
+// Export Express app untuk Vercel
+export default app;
 
-  console.log(`=======================================================`);
-  console.log(` AI Animal Face Detector & 3D Animal Companion Server`);
-  console.log(` Running on    : http://localhost:${PORT}`);
-  console.log(` Gemini API    : ${process.env.GEMINI_API_KEY ? 'ACTIVE' : 'INACTIVE (curated bank)'}`);
-  console.log(` Google OAuth  : ${process.env.GOOGLE_CLIENT_ID ? 'CONFIGURED' : 'LOCAL MODE (siap GOOGLE_CLIENT_ID)'}`);
-  console.log(` Keras Engine  : ${kerasLabel}`);
-  console.log(` Animals       : Rusa Tutul, Rusa Biasa, Iguana, Merak, Burung Dara, Angsa`);
-  console.log(`=======================================================`);
-});
+// Jalankan server hanya ketika di localhost
+if (!process.env.VERCEL) {
+  app.listen(PORT, () => {
+    const kerasStatus = getKerasStatusPayload();
+
+    const kerasLabel = kerasStatus.tfjsReady
+      ? 'TF.js Browser (model.json READY)'
+      : kerasStatus.pythonModelReady
+        ? `Python Keras (${kerasStatus.pythonModelName})`
+        : 'STANDBY (menunggu file model di public/models/keras/)';
+
+    console.log(`=======================================================`);
+    console.log(` AI Animal Face Detector & 3D Animal Companion Server`);
+    console.log(` Running on    : http://localhost:${PORT}`);
+    console.log(` Gemini API    : ${process.env.GEMINI_API_KEY ? 'ACTIVE' : 'INACTIVE (curated bank)'}`);
+    console.log(` Google OAuth  : ${process.env.GOOGLE_CLIENT_ID ? 'CONFIGURED' : 'LOCAL MODE (siap GOOGLE_CLIENT_ID)'}`);
+    console.log(` Keras Engine  : ${kerasLabel}`);
+    console.log(` Animals       : Rusa Tutul, Rusa Biasa, Iguana, Merak, Burung Dara, Angsa`);
+    console.log(`=======================================================`);
+  });
+}

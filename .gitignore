@@ -9,3 +9,5 @@ node_modules/
 data/
 
 scripts/__pycache__/
+backup-json/
+server.js.backup*

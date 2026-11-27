@@ -283,9 +283,15 @@ class App {
     script.src = 'https://accounts.google.com/gsi/client';
     script.async = true;
     script.defer = true;
+
     script.onload = () => {
       this.setupGoogleGSI(clientId);
     };
+
+    script.onerror = () => {
+      this.showAuthAlert('Gagal memuat layanan Google. Coba lagi.', 'error');
+    };
+
     document.head.appendChild(script);
   }
 
@@ -300,23 +306,15 @@ class App {
             credential: response.credential,
             avatar: this.selectedAvatar
           });
+
           this.handleAuthSuccess(user, 'Login dengan Google berhasil!');
         } catch (err) {
           this.showAuthAlert(err.message, 'error');
         }
       }
     });
-
-    if (this.googleGsiWrap) {
-      this.googleGsiWrap.innerHTML = '';
-      window.google.accounts.id.renderButton(this.googleGsiWrap, {
-        theme: 'outline',
-        size: 'large',
-        width: '100%',
-        text: 'continue_with'
-      });
-    }
   }
+
 
   setupHologramCardInteraction() {
     if (!this.hologramCard) return;
