@@ -1,0 +1,39 @@
+================================================================================
+  DAFTAR NAMA FILE MODEL 3D FBX HEWAN (WEB AR ANIMAL COMPANION)
+================================================================================
+
+Silakan letakkan berkas 3D model hewan berformat .fbx Anda ke dalam folder ini:
+Path folder: public/assets/models/fbx/
+
+Gunakan nama berkas persis sesuai daftar berikut (huruf kecil semua, tanda garis bawah _):
+
+1. RUSA TUTUL
+   Nama File : rusa_tutul.fbx
+   Lokasi    : public/assets/models/fbx/rusa_tutul.fbx
+
+2. RUSA BIASA / RUSA JAWA
+   Nama File : rusa_biasa.fbx
+   Lokasi    : public/assets/models/fbx/rusa_biasa.fbx
+
+3. IGUANA HIJAU
+   Nama File : iguana.fbx
+   Lokasi    : public/assets/models/fbx/iguana.fbx
+
+4. BURUNG MERAK
+   Nama File : merak.fbx
+   Lokasi    : public/assets/models/fbx/merak.fbx
+
+5. BURUNG DARA / MERPATI
+   Nama File : burung_dara.fbx
+   Lokasi    : public/assets/models/fbx/burung_dara.fbx
+
+6. ANGSA PUTIH
+   Nama File : angsa.fbx
+   Lokasi    : public/assets/models/fbx/angsa.fbx
+
+CATATAN SISTEM:
+- Jika berkas .fbx tersedia di folder ini, aplikasi Web AR Three.js akan otomatis memuat dan merender model 3D FBX kustom Anda beserta animasinya.
+- Jika berkas .fbx belum diletakkan, sistem Three.js secara otomatis menggunakan model 3D bawaan (procedural mesh) agar aplikasi tidak pernah blank/error.
+- Tekstur pendukung (PNG/JPG jika ada) juga dapat diletakkan di dalam folder ini bersama berkas .fbx terkait.
+================================================================================
+

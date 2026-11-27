@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Animal Companion AR — Deteksi Satwa Keras & Web AR 3D</title>
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+
+  <!-- CSS -->
+  <link rel="stylesheet" href="./css/style.css">
+  <link rel="stylesheet" href="./css/animations.css">
+
+  <!-- Failsafe Critical Styling matching #E2E3DD / #F9F7EB / #416644 palette -->
+  <style>
+    body {
+      margin: 0;
+      padding: 0;
+      background: #E2E3DD;
+      color: #1E3120;
+      font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+    }
+  </style>
+
+  <!-- Native ES Module Import Map for Three.js -->
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "/node_modules/three/build/three.module.js",
+      "three/addons/": "/node_modules/three/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <!-- Interactive Botanical Particle Background Canvas -->
+  <canvas id="bg-canvas"></canvas>
+
+  <div class="app-wrapper">
+    <!-- Header / Navbar -->
+    <header id="app-header" class="app-header glass-panel page-hidden">
+      <div class="logo-area" id="nav-logo-home" title="Beranda">
+        <div class="logo-hologram">🐾</div>
+        <div class="logo-text">
+          <h1>Animal Companion AR</h1>
+          <span class="tagline">Keras AI Detector & 3D Edu-Companion</span>
+        </div>
+      </div>
+
+      <div class="nav-user-info" id="nav-user-info">
+        <a href="/admin.html" target="_blank" class="user-pill user-pill-link" title="Lihat database pemain realtime">
+          📊 Data Pemain
+        </a>
+        <span class="user-pill" id="nav-user-badge">👤 Tamu Penjelajah</span>
+        <span class="points-pill" id="nav-points-badge">⭐ 0 Poin</span>
+        <button id="btn-nav-auth" class="btn-nav-auth" type="button">Login / Daftar</button>
+        <button id="btn-logout" class="btn-logout hidden" type="button" title="Keluar dari akun">
+          🚪 Logout
+        </button>
+      </div>
+    </header>
+
+    <!-- =========================================================================
+         PAGE 0: LOADING SCREEN (OTOMATIS MASUK KE LOGIN & PENDAFTARAN)
+         ========================================================================= -->
+    <section id="page-welcome" class="page-view loading-screen-view animate-fade-in">
+      <div class="glass-panel loading-screen-card">
+        <div class="loading-emblem-ring">
+          <div class="loading-emblem-orb">🐾</div>
+        </div>
+
+        <div class="welcome-pill-badge" style="margin-bottom: 12px;">
+          🌿 Web AR Edukasi Satwa • Keras AI
+        </div>
+
+        <h2 class="loading-app-title">Animal Companion AR</h2>
+        <p class="loading-app-subtitle">
+          Deteksi Satwa Cerdas & Pendamping 3D Interaktif
+        </p>
+
+        <div class="loading-progress-wrap">
+          <div class="loading-progress-track">
+            <div id="loading-progress-bar" class="loading-progress-fill"></div>
+          </div>
+          <div class="loading-meta-row">
+            <span id="loading-status-text">Menyiapkan ruang Web AR...</span>
+            <strong id="loading-percent">0%</strong>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================================================================
+         PAGE 1: LOGIN & DAFTAR AKUN (EMAIL/PASSWORD + GOOGLE + ID CARD)
+         ========================================================================= -->
+    <section id="page-auth" class="page-view page-hidden">
+      <div class="page-header-block">
+        <h2 class="page-title">Masuk atau Daftar Akun Penjelajah</h2>
+        <p class="page-subtitle">Simpan progres poin, lencana satwa, dan riwayat scan dengan Email & Kata Sandi atau akun Google Anda.</p>
+      </div>
+
+      <div class="register-layout">
+        <!-- Auth Box -->
+        <div class="register-form-box glass-panel">
+          <!-- Tombol Switcher Login & Daftar -->
+          <div class="auth-tabs-switcher">
+            <button type="button" id="tab-login" class="auth-tab-btn active">Login</button>
+            <button type="button" id="tab-register" class="auth-tab-btn">Daftar</button>
+          </div>
+
+          <div id="auth-alert" class="auth-alert hidden"></div>
+
+          <!-- FORM LOGIN (Email + Kata Sandi) -->
+          <form id="form-login">
+            <div class="input-floating-group">
+              <label for="login-email">Alamat Email</label>
+              <input type="email" id="login-email" placeholder="nama@email.com" required autocomplete="email">
+            </div>
+
+            <div class="input-floating-group">
+              <label for="login-password">Kata Sandi</label>
+              <input type="password" id="login-password" placeholder="Masukkan kata sandi..." required autocomplete="current-password">
+            </div>
+
+            <button type="submit" class="btn-primary btn-large" style="width: 100%;">
+              Login Sekarang 🔐
+            </button>
+
+            <div class="auth-divider">atau masuk cepat dengan</div>
+
+            <div id="google-gsi-login-wrap" style="margin-bottom: 10px;"></div>
+            <button type="button" id="btn-google-login" class="btn-google">
+              <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+                <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+                <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+                <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+                <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+              </svg>
+              <span>Login dengan Google</span>
+            </button>
+          </form>
+
+          <!-- FORM DAFTAR (Nama, Umur, Avatar, Email, Kata Sandi) -->
+          <form id="form-register" class="hidden">
+            <div class="avatar-selection-label">Pilih Avatar Penjelajahmu:</div>
+            <div class="avatar-selector-grid">
+              <button type="button" class="avatar-choice selected" data-avatar="🦁">🦁</button>
+              <button type="button" class="avatar-choice" data-avatar="🦊">🦊</button>
+              <button type="button" class="avatar-choice" data-avatar="🦉">🦉</button>
+              <button type="button" class="avatar-choice" data-avatar="🐬">🐬</button>
+              <button type="button" class="avatar-choice" data-avatar="🐼">🐼</button>
+            </div>
+
+            <div class="input-row-2">
+              <div class="input-floating-group">
+                <label for="input-name">Nama Lengkap</label>
+                <input type="text" id="input-name" placeholder="Nama lengkap..." required autocomplete="name">
+              </div>
+              <div class="input-floating-group">
+                <label for="input-age">Umur</label>
+                <input type="number" id="input-age" placeholder="15" min="3" max="100" required>
+              </div>
+            </div>
+
+            <div class="input-floating-group">
+              <label for="register-email">Email</label>
+              <input type="email" id="register-email" placeholder="nama@email.com" required autocomplete="email">
+            </div>
+
+            <div class="input-floating-group">
+              <label for="register-password">Kata Sandi (min. 6 karakter)</label>
+              <input type="password" id="register-password" placeholder="Buat kata sandi..." minlength="6" required autocomplete="new-password">
+            </div>
+
+            <button type="submit" class="btn-primary btn-large" style="width: 100%;">
+              Daftar & Simpan Akun 🚀
+            </button>
+
+            <div class="auth-divider">atau daftar cepat dengan</div>
+
+            <button type="button" id="btn-google-register" class="btn-google">
+              <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+                <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+                <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+                <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+                <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+              </svg>
+              <span>Daftar dengan Google</span>
+            </button>
+          </form>
+        </div>
+
+        <!-- Explorer ID Card Preview -->
+        <div class="hologram-id-wrapper">
+          <div class="hologram-id-card" id="hologram-card">
+            <div class="id-card-chip">
+              <div class="sim-chip"></div>
+              <span class="id-badge-tag">AR EXPLORER PASS</span>
+            </div>
+
+            <div class="id-card-body">
+              <div class="id-avatar-preview" id="preview-avatar">🦁</div>
+              <div class="id-info">
+                <h3 id="preview-name">Penjelajah Satwa</h3>
+                <p id="preview-age">15 Tahun • Penjelajah Web AR</p>
+                <p id="preview-email" style="font-size: 0.78rem; opacity: 0.82; margin-top: 2px;">belum-login@email.com</p>
+                <span class="id-status-chip" id="preview-auth-status">STATUS: SIAP MASUK</span>
+              </div>
+            </div>
+
+            <div class="id-card-footer">
+              <span>AKUN: TERSIMPAN SERVER & DB</span>
+              <span>ENGINE: KERAS + 3D AR</span>
+            </div>
+          </div>
+
+          <div class="auth-tip-card">
+            <strong>💡 Transparansi Terminal & Database:</strong><br>
+            Setiap proses <strong>Daftar</strong>, <strong>Login Email</strong>, <strong>Login Google</strong>, dan <strong>Logout</strong> otomatis tercatat di terminal server Anda dan tersimpan di <code>data/users_realtime.json</code>.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================================================================
+         PAGE 2: PETUNJUK PERMAINAN
+         ========================================================================= -->
+    <section id="page-instructions" class="page-view page-hidden">
+      <div class="glass-panel animate-fade-in">
+        <div class="page-header-block">
+          <h2 class="page-title">Petunjuk Permainan & Cara Bermain</h2>
+          <p class="page-subtitle">Empat tahapan cerdas untuk mengenali satwa dengan model Keras AI dan Web AR 3D.</p>
+        </div>
+
+        <div class="instructions-deck">
+          <div class="instruction-tile">
+            <div class="tile-step-badge">1</div>
+            <div class="tile-icon-orb">🔍</div>
+            <h3 class="tile-title">Scan Satwa (Keras AI)</h3>
+            <p class="tile-desc">Gunakan kamera atau unggah foto untuk mendeteksi 6 jenis satwa menggunakan model neural network <strong>Keras</strong>.</p>
+          </div>
+
+          <div class="instruction-tile">
+            <div class="tile-step-badge">2</div>
+            <div class="tile-icon-orb">🦚</div>
+            <h3 class="tile-title">3D Animal Companion</h3>
+            <p class="tile-desc">Kamera depan aktif! Model 3D satwa hidup akan muncul di samping wajahmu menggunakan <strong>MediaPipe</strong> dan <strong>Three.js</strong>.</p>
+          </div>
+
+          <div class="instruction-tile">
+            <div class="tile-step-badge">3</div>
+            <div class="tile-icon-orb">🎯</div>
+            <h3 class="tile-title">Kuis Edukasi Gemini</h3>
+            <p class="tile-desc">Jawab 2 kuis acak tentang nama latin, habitat, dan cara berkembang biak. Dapatkan +10 poin untuk tiap jawaban benar!</p>
+          </div>
+
+          <div class="instruction-tile">
+            <div class="tile-step-badge">4</div>
+            <div class="tile-icon-orb">🏆</div>
+            <h3 class="tile-title">Papan Skor & Koleksi</h3>
+            <p class="tile-desc">Koleksi 6 lencana satwa dan pantau peringkat skormu di papan leaderboard yang tersimpan pada akun Anda.</p>
+          </div>
+        </div>
+
+        <div style="text-align: center;">
+          <button id="btn-start-game" class="btn-primary btn-large animate-pulse" type="button">
+            Buka Scanner Keras Sekarang 📷
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================================================================
+         PAGE 3: SCANNER HEWAN (KERAS CNN HUD)
+         ========================================================================= -->
+    <section id="page-scanner" class="page-view page-hidden">
+      <div class="glass-panel animate-fade-in">
+        <div class="page-header-block">
+          <h2 class="page-title">Langkah 1: Pemindaian Satwa (Keras AI)</h2>
+          <p class="page-subtitle">Arahkan kamera ke hewan atau unggah foto untuk dianalisis oleh model klasifikasi Keras.</p>
+        </div>
+
+        <!-- Status Bar Model Keras -->
+        <div class="keras-model-banner">
+          <span id="keras-model-badge" class="keras-status-badge standby">🧠 KERAS CNN: MEMERIKSA...</span>
+          <span id="keras-model-detail" style="color: var(--text-secondary); font-weight: 600;">
+            Memuat konfigurasi model Keras...
+          </span>
+        </div>
+
+        <!-- Viewport Kamera Scanner dengan HUD Botani -->
+        <div id="scanner-viewport" class="scanner-hud-viewport">
+          <video id="scanner-video" class="scanner-video" autoplay playsinline muted></video>
+          <canvas id="scanner-canvas" class="scanner-canvas"></canvas>
+          <div class="laser-scan-line"></div>
+          <div class="hud-telemetry" id="scanner-hud-telemetry">KERAS CNN: STANDBY • MEDIAPIPE GUARD: ON</div>
+          <button id="btn-scanner-fs-overlay" class="viewport-fs-btn" type="button" title="Layar Penuh">⛶</button>
+          <div class="hud-reticle-center"></div>
+          <div id="detection-status-pill" class="detection-status-pill">
+            🔍 Memindai satwa di sekitar...
+          </div>
+        </div>
+
+        <!-- Toolbar Kontrol -->
+        <div class="scanner-controls-toolbar">
+          <div class="zoom-dock">
+            <button id="btn-zoom-out" class="btn-ctrl" title="Zoom Out" type="button">−</button>
+            <span id="zoom-indicator" class="zoom-indicator">1.0x</span>
+            <button id="btn-zoom-in" class="btn-ctrl" title="Zoom In" type="button">+</button>
+            <button id="btn-zoom-reset" class="btn-ctrl" title="Reset Zoom" style="font-size: 0.8rem;" type="button">1x</button>
+          </div>
+
+          <button id="btn-scan-capture" class="btn-primary" type="button">
+            🎯 Kunci Satwa
+          </button>
+
+          <button id="btn-toggle-camera" class="btn-secondary" type="button">
+            🔄 Ganti Kamera
+          </button>
+
+          <button id="btn-upload-photo" class="btn-secondary" type="button">
+            📁 Upload Foto
+          </button>
+
+          <button id="btn-scanner-fullscreen" class="btn-secondary" type="button">
+            ⛶ Fullscreen
+          </button>
+          <input type="file" id="file-upload-input" accept="image/*" style="display: none;">
+        </div>
+
+        <!-- Quick Test Animal Shelf -->
+        <div class="sample-animals-shelf">
+          <div class="shelf-title">Klik satwa berikut untuk simulasi pengujian instan:</div>
+          <div class="sample-cards-grid" id="sample-pills-container">
+            <div class="sample-card-pill" data-animal="rusa_tutul">
+              <span class="sample-card-icon">🦌</span>
+              <span class="sample-card-name">Rusa Tutul</span>
+            </div>
+            <div class="sample-card-pill" data-animal="rusa_biasa">
+              <span class="sample-card-icon">🦌</span>
+              <span class="sample-card-name">Rusa Biasa</span>
+            </div>
+            <div class="sample-card-pill" data-animal="iguana">
+              <span class="sample-card-icon">🦎</span>
+              <span class="sample-card-name">Iguana Hijau</span>
+            </div>
+            <div class="sample-card-pill" data-animal="merak">
+              <span class="sample-card-icon">🦚</span>
+              <span class="sample-card-name">Burung Merak</span>
+            </div>
+            <div class="sample-card-pill" data-animal="burung_dara">
+              <span class="sample-card-icon">🕊️</span>
+              <span class="sample-card-name">Burung Dara</span>
+            </div>
+            <div class="sample-card-pill" data-animal="angsa">
+              <span class="sample-card-icon">🦢</span>
+              <span class="sample-card-name">Angsa Putih</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Modal Dossier Fakta Satwa -->
+    <div id="animal-fact-card" class="modal-overlay hidden">
+      <div class="modal-dossier animate-pop">
+        <button id="btn-close-modal" class="modal-close-btn" title="Tutup" type="button">✕</button>
+
+        <div class="dossier-header">
+          <h2 id="fact-title" class="dossier-title">Rusa Tutul</h2>
+          <span id="fact-latin" class="dossier-latin">Axis axis</span>
+        </div>
+
+        <div class="dossier-grid">
+          <div class="dossier-item">
+            <div class="dossier-label">Klasifikasi Ilmiah</div>
+            <div id="fact-classification" class="dossier-value">-</div>
+          </div>
+          <div class="dossier-item">
+            <div class="dossier-label">Habitat Alami</div>
+            <div id="fact-habitat" class="dossier-value">-</div>
+          </div>
+          <div class="dossier-item">
+            <div class="dossier-label">Makanan (Diet)</div>
+            <div id="fact-diet" class="dossier-value">-</div>
+          </div>
+          <div class="dossier-item">
+            <div class="dossier-label">Ciri-ciri Fisik</div>
+            <div id="fact-traits" class="dossier-value">-</div>
+          </div>
+          <div class="dossier-item">
+            <div class="dossier-label">Cara Berkembang Biak</div>
+            <div id="fact-reproduction" class="dossier-value">-</div>
+          </div>
+          <div class="dossier-item unique">
+            <div class="dossier-label">⭐ Fakta Unik Satwa</div>
+            <div id="fact-unique" class="dossier-value">-</div>
+          </div>
+        </div>
+
+        <button id="btn-view-3d" class="btn-primary btn-large" style="width: 100%;" type="button">
+          Melihat 3D Hewan Companion 🦚
+        </button>
+      </div>
+    </div>
+
+    <!-- Modal Pilih Akun Google (Fallback saat GOOGLE_CLIENT_ID belum diset di .env) -->
+    <div id="google-local-modal" class="modal-overlay hidden">
+      <div class="modal-dossier animate-pop" style="max-width: 460px;">
+        <button id="btn-close-google-modal" class="modal-close-btn" title="Tutup" type="button">✕</button>
+
+        <div class="dossier-header" style="margin-bottom: 14px;">
+          <h2 class="dossier-title" style="font-size: 1.4rem;">Pilih Akun Google</h2>
+          <p style="font-size: 0.85rem; color: var(--text-secondary); margin-top: 4px;">
+            <code>GOOGLE_CLIENT_ID</code> di <code>.env</code> belum diisi, gunakan login Google cepat di bawah (tetap tersimpan & tercatat di terminal).
+          </p>
+        </div>
+
+        <div id="google-quick-accounts" style="margin-bottom: 14px;">
+          <button type="button" class="google-account-option" data-g-name="Belinda Prameswari" data-g-email="belinda.explorer@gmail.com">
+            <div class="google-avatar-circle">B</div>
+            <div>
+              <div style="font-weight: 800; color: var(--primary-dark);">Belinda Prameswari</div>
+              <div style="font-size: 0.8rem; color: var(--text-muted);">belinda.explorer@gmail.com</div>
+            </div>
+          </button>
+          <button type="button" class="google-account-option" data-g-name="Kevin Ferdianto" data-g-email="kevin.satwa@gmail.com">
+            <div class="google-avatar-circle">K</div>
+            <div>
+              <div style="font-weight: 800; color: var(--primary-dark);">Kevin Ferdianto</div>
+              <div style="font-size: 0.8rem; color: var(--text-muted);">kevin.satwa@gmail.com</div>
+            </div>
+          </button>
+        </div>
+
+        <div class="auth-divider" style="margin: 12px 0;">atau ketik akun Google Anda</div>
+
+        <form id="form-google-local">
+          <div class="input-floating-group">
+            <label for="google-local-name">Nama Google</label>
+            <input type="text" id="google-local-name" placeholder="Nama lengkap Anda" required>
+          </div>
+          <div class="input-floating-group">
+            <label for="google-local-email">Email Gmail</label>
+            <input type="email" id="google-local-email" placeholder="nama@gmail.com" required>
+          </div>
+          <button type="submit" class="btn-primary" style="width: 100%;">
+            Lanjutkan dengan Google ✓
+          </button>
+        </form>
+      </div>
+    </div>
+
+    <!-- =========================================================================
+         PAGE 4: WEB AR 3D COMPANION (Three.js + MediaPipe Face Landmarker)
+         ========================================================================= -->
+    <section id="page-ar" class="page-view page-hidden">
+      <div class="glass-panel animate-fade-in">
+        <div class="page-header-block">
+          <h2 class="page-title" id="ar-species-title">3D Animal Companion</h2>
+          <p class="page-subtitle">Model 3D satwa hidup menemanimu di samping wajah secara interaktif via Web AR.</p>
+        </div>
+
+        <div id="ar-container" class="ar-stage-container">
+          <video id="ar-video" class="ar-video" autoplay playsinline muted></video>
+          <canvas id="ar-canvas" class="ar-canvas"></canvas>
+          <div class="ar-status-badge">
+            <span>✨ 3D COMPANION AKTIF</span>
+            <span id="ar-scale-badge" class="ar-scale-pill">1.5x</span>
+          </div>
+          <button id="btn-ar-fs-overlay" class="viewport-fs-btn" type="button" title="Layar Penuh">⛶</button>
+          <div class="ar-companion-tip">☝️ Geser hewan dengan 1 jari • 🤏 Cubit (pinch) untuk perbesar/perkecil</div>
+        </div>
+
+        <div class="ar-toolbar">
+          <button id="btn-toggle-companion-side" class="btn-secondary" type="button">
+            Pindah ke Kiri ◀
+          </button>
+          <button id="btn-reset-companion" class="btn-secondary" type="button">
+            ↺ Reset Posisi 3D
+          </button>
+          <button id="btn-go-to-quiz" class="btn-primary btn-large" type="button">
+            Lanjut ke Kuis Edukasi 🎯
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================================================================
+         PAGE 5: KUIS EDUKASI GAMIFIKASI
+         ========================================================================= -->
+    <section id="page-quiz" class="page-view page-hidden">
+      <div class="quiz-wrapper" id="quiz-container">
+        <!-- Rendered dynamically by QuizManager -->
+      </div>
+    </section>
+
+    <!-- =========================================================================
+         PAGE 6: LEADERBOARD & DASHBOARD
+         ========================================================================= -->
+    <section id="page-leaderboard" class="page-view page-hidden">
+      <div class="glass-panel animate-fade-in" id="leaderboard-container">
+        <!-- Rendered dynamically by LeaderboardManager -->
+      </div>
+    </section>
+  </div>
+
+  <!-- Entry Script -->
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
