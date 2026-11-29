@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Animal Companion AR — Deteksi Satwa Keras & Web AR 3D</title>
+  <title>Animal Companion AR — Deteksi Satwa YOLOv8n + EfficientNetB0 & Web AR 3D</title>
 
   <!-- Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -49,7 +49,7 @@
         <div class="logo-hologram">🐾</div>
         <div class="logo-text">
           <h1>Animal Companion AR</h1>
-          <span class="tagline">Keras AI Detector & 3D Edu-Companion</span>
+          <span class="tagline">YOLOv8n + EfficientNetB0 & 3D Edu-Companion</span>
         </div>
       </div>
 
@@ -76,7 +76,7 @@
         </div>
 
         <div class="welcome-pill-badge" style="margin-bottom: 12px;">
-          🌿 Web AR Edukasi Satwa • Keras AI
+          🌿 Web AR Edukasi Satwa • YOLOv8n + EfficientNetB0
         </div>
 
         <h2 class="loading-app-title">Animal Companion AR</h2>
@@ -134,8 +134,9 @@
               Login Sekarang 🔐
             </button>
 
-            <div class="auth-divider">atau masuk cepat dengan</div>
+            <div class="auth-divider">atau pilih akun Google dari perangkat</div>
 
+            <div id="google-gsi-login-wrap" class="google-gsi-wrap hidden"></div>
 
             <button type="button" id="btn-google-login" class="btn-google">
               <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
@@ -148,7 +149,7 @@
                 <path fill="#34A853"
                   d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
               </svg>
-              <span>Login dengan Google</span>
+              <span>Pilih Akun Google di Perangkat</span>
             </button>
           </form>
 
@@ -189,7 +190,9 @@
               Daftar & Simpan Akun 🚀
             </button>
 
-            <div class="auth-divider">atau daftar cepat dengan</div>
+            <div class="auth-divider">atau pilih akun Google dari perangkat</div>
+
+            <div id="google-gsi-register-wrap" class="google-gsi-wrap hidden"></div>
 
             <button type="button" id="btn-google-register" class="btn-google">
               <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
@@ -202,7 +205,7 @@
                 <path fill="#34A853"
                   d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
               </svg>
-              <span>Daftar dengan Google</span>
+              <span>Daftar dengan Akun Google</span>
             </button>
           </form>
         </div>
@@ -228,15 +231,15 @@
 
             <div class="id-card-footer">
               <span>AKUN: TERSIMPAN SERVER & DB</span>
-              <span>ENGINE: KERAS + 3D AR</span>
+              <span>ENGINE: YOLOv8n + EfficientNetB0</span>
             </div>
           </div>
 
           <div class="auth-tip-card">
             <strong>💡 Transparansi Terminal & Database:</strong><br>
             Setiap proses <strong>Daftar</strong>, <strong>Login Email</strong>, <strong>Login Google</strong>, dan
-            <strong>Logout</strong> otomatis tercatat di terminal server Anda dan tersimpan di
-            <code>data/users_realtime.json</code>.
+            <strong>Logout</strong> diproses oleh server dengan data akun tersimpan di
+            database Supabase.
           </div>
         </div>
       </div>
@@ -249,16 +252,18 @@
       <div class="glass-panel animate-fade-in">
         <div class="page-header-block">
           <h2 class="page-title">Petunjuk Permainan & Cara Bermain</h2>
-          <p class="page-subtitle">Empat tahapan cerdas untuk mengenali satwa dengan model Keras AI dan Web AR 3D.</p>
+          <p class="page-subtitle">Empat tahapan cerdas untuk mengenali satwa dengan YOLOv8n (Nano), EfficientNetB0, dan
+            Web AR 3D.</p>
         </div>
 
         <div class="instructions-deck">
           <div class="instruction-tile">
             <div class="tile-step-badge">1</div>
             <div class="tile-icon-orb">🔍</div>
-            <h3 class="tile-title">Scan Satwa (Keras AI)</h3>
-            <p class="tile-desc">Gunakan kamera atau unggah foto untuk mendeteksi 6 jenis satwa menggunakan model neural
-              network <strong>Keras</strong>.</p>
+            <h3 class="tile-title">Scan Satwa (YOLOv8n + EfficientNetB0)</h3>
+            <p class="tile-desc"><strong>YOLOv8n</strong> mendeteksi lokasi objek satwa secara real-time, lalu
+              <strong>EfficientNetB0</strong> mengklasifikasikan 8 spesies satwa.
+            </p>
           </div>
 
           <div class="instruction-tile">
@@ -266,7 +271,8 @@
             <div class="tile-icon-orb">🦚</div>
             <h3 class="tile-title">3D Animal Companion</h3>
             <p class="tile-desc">Kamera depan aktif! Model 3D satwa hidup akan muncul di samping wajahmu menggunakan
-              <strong>MediaPipe</strong> dan <strong>Three.js</strong>.</p>
+              <strong>MediaPipe</strong> dan <strong>Three.js</strong>.
+            </p>
           </div>
 
           <div class="instruction-tile">
@@ -281,35 +287,35 @@
             <div class="tile-step-badge">4</div>
             <div class="tile-icon-orb">🏆</div>
             <h3 class="tile-title">Papan Skor & Koleksi</h3>
-            <p class="tile-desc">Koleksi 6 lencana satwa dan pantau peringkat skormu di papan leaderboard yang tersimpan
+            <p class="tile-desc">Koleksi 8 lencana satwa dan pantau peringkat skormu di papan leaderboard yang tersimpan
               pada akun Anda.</p>
           </div>
         </div>
 
         <div style="text-align: center;">
           <button id="btn-start-game" class="btn-primary btn-large animate-pulse" type="button">
-            Buka Scanner Keras Sekarang 📷
+            Buka Scanner YOLOv8n Sekarang 📷
           </button>
         </div>
       </div>
     </section>
 
     <!-- =========================================================================
-         PAGE 3: SCANNER HEWAN (KERAS CNN HUD)
+         PAGE 3: SCANNER HEWAN (YOLOv8n NANO + EfficientNetB0 HUD)
          ========================================================================= -->
     <section id="page-scanner" class="page-view page-hidden">
       <div class="glass-panel animate-fade-in">
         <div class="page-header-block">
-          <h2 class="page-title">Langkah 1: Pemindaian Satwa (Keras AI)</h2>
-          <p class="page-subtitle">Arahkan kamera ke hewan atau unggah foto untuk dianalisis oleh model klasifikasi
-            Keras.</p>
+          <h2 class="page-title">Langkah 1: Pemindaian Satwa (YOLOv8n + EfficientNetB0)</h2>
+          <p class="page-subtitle">Arahkan kamera ke hewan atau unggah foto: YOLOv8n mendeteksi bounding box dan
+            EfficientNetB0 mengklasifikasikan spesiesnya.</p>
         </div>
 
-        <!-- Status Bar Model Keras -->
+        <!-- Status Bar Model YOLOv8n + EfficientNetB0 -->
         <div class="keras-model-banner">
-          <span id="keras-model-badge" class="keras-status-badge standby">🧠 KERAS CNN: MEMERIKSA...</span>
+          <span id="keras-model-badge" class="keras-status-badge standby">🧠 YOLOv8n + EfficientNetB0: MEMUAT...</span>
           <span id="keras-model-detail" style="color: var(--text-secondary); font-weight: 600;">
-            Memuat konfigurasi model Keras...
+            Menghubungkan ke AI server GPU...
           </span>
         </div>
 
@@ -318,7 +324,7 @@
           <video id="scanner-video" class="scanner-video" autoplay playsinline muted></video>
           <canvas id="scanner-canvas" class="scanner-canvas"></canvas>
           <div class="laser-scan-line"></div>
-          <div class="hud-telemetry" id="scanner-hud-telemetry">KERAS CNN: STANDBY • MEDIAPIPE GUARD: ON</div>
+          <div class="hud-telemetry" id="scanner-hud-telemetry">YOLOv8n + EfficientNetB0 • MEDIAPIPE GUARD</div>
           <button id="btn-scanner-fs-overlay" class="viewport-fs-btn" type="button" title="Layar Penuh">⛶</button>
           <div class="hud-reticle-center"></div>
           <div id="detection-status-pill" class="detection-status-pill">
@@ -381,6 +387,14 @@
             <div class="sample-card-pill" data-animal="angsa">
               <span class="sample-card-icon">🦢</span>
               <span class="sample-card-name">Angsa Putih</span>
+            </div>
+            <div class="sample-card-pill" data-animal="ayam">
+              <span class="sample-card-icon">🐔</span>
+              <span class="sample-card-name">Ayam</span>
+            </div>
+            <div class="sample-card-pill" data-animal="bebek">
+              <span class="sample-card-icon">🦆</span>
+              <span class="sample-card-name">Bebek</span>
             </div>
           </div>
         </div>

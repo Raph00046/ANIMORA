@@ -24,11 +24,13 @@ export const ANIMAL_GLB_MAP = {
   iguana: 'iguana.glb',
   merak: 'merak.glb',
   burung_dara: 'burung_dara.glb',
-  angsa: 'angsa.glb'
+  angsa: 'angsa.glb',
+  ayam: 'ayam.glb',
+  bebek: 'bebek.glb'
 };
 
 /**
- * Mapping nama file FBX kustom untuk 6 satwa (Opsional Fallback):
+ * Mapping nama file FBX kustom untuk 8 satwa (Opsional Fallback):
  * Letakkan berkas di folder: public/assets/models/fbx/
  */
 export const ANIMAL_FBX_MAP = {
@@ -37,7 +39,9 @@ export const ANIMAL_FBX_MAP = {
   iguana: 'iguana.fbx',
   merak: 'merak.fbx',
   burung_dara: 'burung_dara.fbx',
-  angsa: 'angsa.fbx'
+  angsa: 'angsa.fbx',
+  ayam: 'ayam.fbx',
+  bebek: 'bebek.fbx'
 };
 
 /**
@@ -844,6 +848,10 @@ function buildProceduralAnimal(animalKey) {
     case 'burung_dara':
       return buildBurungDara();
     case 'angsa':
+      return buildAngsa();
+    case 'ayam':
+      return buildBurungDara();
+    case 'bebek':
       return buildAngsa();
     default:
       return buildRusaTutul();

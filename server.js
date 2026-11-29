@@ -1,14 +1,12 @@
 import express from 'express';
-import cors from 'cors';
 import dotenv from 'dotenv';
 import path from 'path';
-import fs from 'fs';
-import os from 'os';
 import crypto from 'crypto';
-import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import { supabase } from './supabase.js';
+import { createSession, requireAuth, revokeSession } from './middleware/auth.js';
+import { requireAdmin } from './middleware/admin.js';
 import { OAuth2Client } from 'google-auth-library';
 
 dotenv.config();
@@ -22,98 +20,46 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-app.use(cors());
-app.use(express.json({ limit: '15mb' }));
+// Same-origin frontend and API. Reject cross-origin mutations.
+const allowedOrigins = new Set([
+  'https://animora.my.id',
+  ...(process.env.VERCEL_URL ? [`https://${process.env.VERCEL_URL}`] : []),
+  ...(process.env.VERCEL_PROJECT_PRODUCTION_URL ? [`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`] : []),
+  ...(!process.env.VERCEL ? [`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`] : []),
+  ...(process.env.APP_ALLOWED_ORIGINS || '').split(',').map(v => v.trim()).filter(Boolean)
+]);
+app.use('/api', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const origin = req.get('Origin');
+  if (origin && !allowedOrigins.has(origin)) {
+    return res.status(403).json({ error: 'Origin not allowed' });
+  }
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.get('Sec-Fetch-Site') === 'cross-site') {
+    return res.status(403).json({ error: 'Cross-site request rejected' });
+  }
+  next();
+});
+app.use(express.json({ limit: '4mb' }));
 
-// Serve static frontend files
+async function limitAI(req, res, next) {
+  try {
+    const { data, error } = await supabase.rpc('check_ai_rate_limit', { p_user_id: req.auth.userId });
+    if (error) throw error;
+    if (data !== true) {
+      res.setHeader('Retry-After', '1');
+      return res.status(429).json({ error: 'Too many AI requests' });
+    }
+    next();
+  } catch (err) {
+    console.error('[RATE LIMIT]', err.message);
+    return res.status(503).json({ error: 'Rate limit service unavailable' });
+  }
+}
+
+// Static frontend and Three.js browser modules.
 const publicDir = path.join(__dirname, 'public');
-if (!fs.existsSync(publicDir)) {
-  fs.mkdirSync(publicDir, { recursive: true });
-}
 app.use(express.static(publicDir));
-
-// Serve node_modules for ES modules (e.g. Three.js)
-app.use('/node_modules', express.static(path.join(__dirname, 'node_modules')));
-
-// Real-time Database files for tracking users and sessions
-
-
-
-// Database JSON lokal hanya untuk lingkungan development.
-const dataDir = path.join(__dirname, 'data');
-const usersFilePath = path.join(dataDir, 'users_realtime.json');
-const sessionsFilePath = path.join(dataDir, 'sessions_history.json');
-
-// Direktori model AI
-const kerasPublicDir = path.join(publicDir, 'models', 'keras');
-const kerasRawDir = path.join(__dirname, 'models', 'keras_raw');
-
-// Jangan membuat atau menulis file lokal ketika berjalan di Vercel.
-if (!process.env.VERCEL) {
-  if (!fs.existsSync(publicDir)) {
-    fs.mkdirSync(publicDir, { recursive: true });
-  }
-
-  if (!fs.existsSync(dataDir)) {
-    fs.mkdirSync(dataDir, { recursive: true });
-  }
-
-  if (!fs.existsSync(kerasPublicDir)) {
-    fs.mkdirSync(kerasPublicDir, { recursive: true });
-  }
-
-  if (!fs.existsSync(kerasRawDir)) {
-    fs.mkdirSync(kerasRawDir, { recursive: true });
-  }
-
-  if (!fs.existsSync(usersFilePath)) {
-    fs.writeFileSync(usersFilePath, '[]', 'utf8');
-  }
-
-  if (!fs.existsSync(sessionsFilePath)) {
-    fs.writeFileSync(sessionsFilePath, '[]', 'utf8');
-  }
-}
-
-
-function readUsersData() {
-  try {
-    const raw = fs.readFileSync(usersFilePath, 'utf8');
-    return JSON.parse(raw) || [];
-  } catch (e) {
-    console.error('Gagal membaca users_realtime.json:', e.message);
-    return [];
-  }
-}
-
-function writeUsersData(users) {
-  try {
-    fs.writeFileSync(usersFilePath, JSON.stringify(users, null, 2), 'utf8');
-    return true;
-  } catch (e) {
-    console.error('Gagal menyimpan users_realtime.json:', e.message);
-    return false;
-  }
-}
-
-function readSessionsData() {
-  try {
-    const raw = fs.readFileSync(sessionsFilePath, 'utf8');
-    return JSON.parse(raw) || [];
-  } catch (e) {
-    return [];
-  }
-}
-
-function appendSessionData(session) {
-  try {
-    const sessions = readSessionsData();
-    sessions.unshift(session);
-    fs.writeFileSync(sessionsFilePath, JSON.stringify(sessions, null, 2), 'utf8');
-  } catch (e) {
-    console.error('Gagal mencatat session:', e.message);
-  }
-}
+app.use('/node_modules/three', express.static(path.join(__dirname, 'node_modules', 'three')));
 
 // =========================================================================
 // AUTHENTICATION HELPERS (PASSWORD HASHING & TERMINAL AUDIT LOGGING)
@@ -144,6 +90,7 @@ function mapSupabaseUser(row) {
 
   return {
     id: row.id,
+    role: row.role || 'user',
     name: row.name,
     email: row.email,
     age: row.age,
@@ -187,51 +134,38 @@ function logTerminalAuth(eventType, user, extra = '') {
 }
 
 // =========================================================================
-// KERAS MODEL DISCOVERY HELPERS
+// AI PROXY (YOLOv8n + EfficientNetB0)
 // =========================================================================
 
-function findPythonKerasModel() {
-  const candidates = [kerasRawDir, kerasPublicDir];
-  for (const dir of candidates) {
-    if (!fs.existsSync(dir)) continue;
-    const files = fs.readdirSync(dir);
-    const modelFile = files.find((f) => f.endsWith('.h5') || f.endsWith('.keras'));
-    if (modelFile) {
-      return path.join(dir, modelFile);
-    }
-  }
-  return null;
+const AI_URL = 'https://api.animora.my.id';
+const AI_KEY = (process.env.ANIMORA_API_KEY || '').trim();
+const AI_ENGINE = 'fastapi_yolov8n_efficientnetb0';
+const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+const CLASS_MAP = Object.freeze({ chicken:'ayam', deer:'rusa_biasa', duck:'bebek', iguana:'iguana', peacock:'merak', pigeon:'burung_dara', spotted_deer:'rusa_tutul', swan:'angsa' });
+
+async function aiFetch(endpoint, options = {}) {
+  return fetch(AI_URL + endpoint, {
+    ...options, redirect: 'error',
+    headers: { ...options.headers, 'X-API-Key': AI_KEY },
+    signal: AbortSignal.timeout(endpoint === '/health' ? 3000 : 15000)
+  });
 }
 
-function getKerasStatusPayload() {
-  const tfjsModelPath = path.join(kerasPublicDir, 'model.json');
-  const labelsPath = path.join(kerasPublicDir, 'labels.json');
-  const hasTfjsModel = fs.existsSync(tfjsModelPath);
-  const pythonModelPath = findPythonKerasModel();
-  let labels = null;
-
-  if (fs.existsSync(labelsPath)) {
-    try {
-      labels = JSON.parse(fs.readFileSync(labelsPath, 'utf8'));
-    } catch (e) {
-      labels = null;
-    }
-  }
-
-  return {
-    engine: 'keras',
-    tfjsReady: hasTfjsModel,
-    tfjsModelUrl: hasTfjsModel ? '/models/keras/model.json' : null,
-    pythonModelReady: !process.env.VERCEL && Boolean(pythonModelPath),
-pythonModelName: !process.env.VERCEL && pythonModelPath
-  ? path.basename(pythonModelPath)
-  : null,
-    labelsUrl: '/models/keras/labels.json',
-    labels
-  };
+async function getScannerStatusPayload() {
+  const result = { engine: AI_ENGINE, ready: false, status: 'offline', busy: false, labels: CLASS_MAP };
+  if (!AI_KEY) return result;
+  try {
+    const response = await aiFetch('/health');
+    if (!response.ok) return result;
+    const health = await response.json();
+    result.ready = health.status === 'online' && health.classifier_online === true;
+    result.status = result.ready ? 'online' : 'degraded';
+    result.busy = health.busy === true;
+  } catch { /* upstream unavailable */ }
+  return result;
 }
 
-// Target 6 animals scientific reference data for server-side verification and Gemini prompts
+// Target 8 animals scientific reference data for server-side verification and Gemini prompts
 const SCIENTIFIC_FACTS = {
   rusa_tutul: {
     nama: "Rusa Tutul (Axis Deer / Chital)",
@@ -292,6 +226,26 @@ const SCIENTIFIC_FACTS = {
     ciri: "Leher panjang lentur berbentuk huruf 'S', bulu putih bersih mengkilap, paruh oranye berbungkul hitam di pangkalnya",
     reproduksi: "Ovipar (bertelur), bertelur 4-7 butir di atas sarang apung tumpukan ranting",
     fakta: "Simbol kesetiaan sejati karena umumnya bermonogami (berpasangan seumur hidup), dan saat berenang berdampingan lehernya membentuk pola lambang hati."
+  },
+  ayam: {
+    nama: "Ayam (Chicken)",
+    latin: "Gallus gallus domesticus",
+    klasifikasi: "Aves, Omnivora, Ordo Galliformes, Famili Phasianidae",
+    habitat: "Pekarangan, peternakan, dan kawasan pedesaan; berkerabat dengan ayam hutan merah Asia Tenggara",
+    makanan: "Biji-bijian, jagung, dedak, cacing tanah, serangga kecil, dan sayuran",
+    ciri: "Jengger merah di atas kepala, pial di bawah paruh, sayap pendek, dan cakar kuat pengais tanah",
+    reproduksi: "Ovipar (bertelur), mengerami 8-12 butir telur selama 21 hari",
+    fakta: "Ayam satu famili dengan burung merak (Phasianidae) dan mampu mengingat lebih dari 100 wajah!"
+  },
+  bebek: {
+    nama: "Bebek (Duck)",
+    latin: "Anas platyrhynchos domesticus",
+    klasifikasi: "Aves, Omnivora, Ordo Anseriformes, Famili Anatidae",
+    habitat: "Kolam, sawah berair, rawa, dan tepi danau air tawar",
+    makanan: "Tanaman air, keong kecil, cacing, serangga air, dan biji-bijian",
+    ciri: "Paruh pipih lebar penyaring air, kaki berselaput renang, dan bulu berlapis minyak anti-air",
+    reproduksi: "Ovipar (bertelur), bertelur 8-15 butir dengan masa pengeraman sekitar 28 hari",
+    fakta: "Bulu bebek tetap kering saat berenang karena dilapisi minyak khusus dari kelenjar di pangkal ekor."
   }
 };
 
@@ -548,17 +502,55 @@ const FALLBACK_QUIZ_BANK = {
       category: "Makanan",
       explanation: "Angsa membenamkan kepalanya ke air untuk mencabut tanaman air, ganggang, akar teratai, serta menangkap serangga air."
     }
+  ],
+  ayam: [
+    {
+      id: "ay_1",
+      question: "Apakah nama ilmiah dari Ayam peliharaan?",
+      options: ["Gallus gallus domesticus", "Anas platyrhynchos", "Pavo muticus", "Columba livia"],
+      correctIndex: 0,
+      category: "Nama Ilmiah",
+      explanation: "Nama ilmiah Ayam adalah Gallus gallus domesticus dari famili Phasianidae."
+    },
+    {
+      id: "ay_2",
+      question: "Berapa hari rata-rata induk Ayam mengerami telurnya hingga menetas?",
+      options: ["7 hari", "21 hari", "45 hari", "60 hari"],
+      correctIndex: 1,
+      category: "Cara Berkembang Biak",
+      explanation: "Telur ayam dierami secara ovipar selama sekitar 21 hari."
+    }
+  ],
+  bebek: [
+    {
+      id: "bb_1",
+      question: "Mengapa bulu Bebek tidak mudah basah saat berenang di air?",
+      options: ["Dilapisi minyak anti-air alami dari kelenjar ekor", "Terbuat dari lilin padat", "Tidak pernah menyentuh air", "Mengandung garam laut"],
+      correctIndex: 0,
+      category: "Fakta Unik",
+      explanation: "Bebek melapisi bulunya dengan minyak dari kelenjar uropigial sehingga air tidak meresap."
+    },
+    {
+      id: "bb_2",
+      question: "Apa fungsi utama kaki berselaput pada Bebek?",
+      options: ["Memanjat batang pohon", "Mendayung dan berenang lincah di air", "Menggali batu", "Menerkam mangsa di udara"],
+      correctIndex: 1,
+      category: "Ciri Fisik",
+      explanation: "Selaput di sela jari kaki bebek berfungsi seperti dayung saat berenang."
+    }
   ]
 };
 
-// API: System status and Gemini + Keras readiness
-app.get('/api/status', (req, res) => {
+// API: System status and Gemini + Scanner (YOLOv8n + EfficientNetB0) readiness
+app.get('/api/status', async (req, res) => {
+  const scanner = await getScannerStatusPayload();
   const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim());
   res.json({
     status: 'online',
     appName: 'AI Animal Face Detector & 3D Animal Companion',
     geminiActive: hasGeminiKey,
-    keras: getKerasStatusPayload(),
+    scanner,
+    keras: scanner,
     animals: Object.keys(SCIENTIFIC_FACTS).map(key => ({
       key,
       name: SCIENTIFIC_FACTS[key].nama,
@@ -673,6 +665,8 @@ app.post('/api/auth/register', async (req, res) => {
       `Umur: ${cleanAge} tahun`
     );
 
+    await createSession(savedUser.id, res);
+
     res.status(201).json({
       isNewUser: true,
       message: 'Akun berhasil didaftarkan dan tersimpan!',
@@ -682,8 +676,7 @@ app.post('/api/auth/register', async (req, res) => {
   } catch (err) {
     console.error('Error /api/auth/register:', err);
     res.status(500).json({
-      error: 'Gagal mendaftarkan akun',
-      details: err.message
+      error: 'Gagal mendaftarkan akun'
     });
   }
 });
@@ -756,6 +749,8 @@ app.post('/api/auth/login', async (req, res) => {
       `Total Poin: ${user.totalPoints || 0}`
     );
 
+    await createSession(user.id, res);
+
     return res.json({
       message: 'Login berhasil! Selamat datang kembali.',
       user: sanitizeUser(user)
@@ -764,53 +759,80 @@ app.post('/api/auth/login', async (req, res) => {
     console.error('Error /api/auth/login:', err);
 
     return res.status(500).json({
-      error: 'Gagal melakukan login',
-      details: err.message
+      error: 'Gagal melakukan login'
     });
   }
 });
 
 
 
-app.post('/api/auth/google', async (req, res) => {
-  try {
-    const { credential, avatar = '🦁' } = req.body || {};
+async function resolveGoogleIdentity(body) {
+  const { credential, accessToken } = body || {};
+  const configuredClientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
 
-    if (!credential) {
-      return res.status(400).json({
-        error: 'Token Google tidak ditemukan.'
-      });
+  if (credential) {
+    if (!configuredClientId) {
+      throw new Error('Konfigurasi Google Client ID belum tersedia.');
     }
-
-    if (!process.env.GOOGLE_CLIENT_ID) {
-      return res.status(500).json({
-        error: 'Konfigurasi Google Client ID belum tersedia.'
-      });
-    }
-
-    // Verifikasi token dari Google
     const ticket = await googleClient.verifyIdToken({
       idToken: credential,
-      audience: process.env.GOOGLE_CLIENT_ID
+      audience: configuredClientId
     });
+    const payload = ticket.getPayload();
+    if (!payload || !payload.sub || !payload.email || payload.email_verified !== true) {
+      throw new Error('Identitas akun Google tidak valid atau belum terverifikasi.');
+    }
+    return {
+      googleSub: payload.sub,
+      email: payload.email.trim().toLowerCase(),
+      name: payload.name || payload.email.split('@')[0],
+      picture: payload.picture || null
+    };
+  }
 
-    const googlePayload = ticket.getPayload();
-
-    if (
-      !googlePayload ||
-      !googlePayload.sub ||
-      !googlePayload.email ||
-      googlePayload.email_verified !== true
-    ) {
-      return res.status(401).json({
-        error: 'Identitas akun Google tidak valid atau belum terverifikasi.'
-      });
+  if (accessToken) {
+    if (!configuredClientId) {
+      throw new Error('Konfigurasi Google Client ID belum tersedia.');
+    }
+    // Verifikasi token audience agar hanya token milik aplikasi ini yang diterima
+    const tokenInfoRes = await fetch(
+      `https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(accessToken)}`
+    );
+    if (!tokenInfoRes.ok) {
+      throw new Error('Token akses Google tidak valid atau kedaluwarsa.');
+    }
+    const tokenInfo = await tokenInfoRes.json();
+    const tokenAudience = tokenInfo.aud || tokenInfo.azp || '';
+    if (tokenAudience !== configuredClientId) {
+      throw new Error('Client ID token Google tidak cocok dengan aplikasi.');
     }
 
-    const googleSub = googlePayload.sub;
-    const cleanEmail = googlePayload.email.trim().toLowerCase();
-    const cleanName = googlePayload.name || cleanEmail.split('@')[0];
-    const picture = googlePayload.picture || null;
+    const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${accessToken}` }
+    });
+    if (!userInfoRes.ok) {
+      throw new Error('Gagal mengambil profil akun Google dari perangkat.');
+    }
+    const userInfo = await userInfoRes.json();
+    if (!userInfo.sub || !userInfo.email || userInfo.email_verified !== true) {
+      throw new Error('Email akun Google belum terverifikasi.');
+    }
+    return {
+      googleSub: userInfo.sub,
+      email: userInfo.email.trim().toLowerCase(),
+      name: userInfo.name || userInfo.email.split('@')[0],
+      picture: userInfo.picture || null
+    };
+  }
+
+  throw new Error('Token Google tidak ditemukan.');
+}
+
+app.post('/api/auth/google', async (req, res) => {
+  try {
+    const { avatar = '🦁' } = req.body || {};
+    const identity = await resolveGoogleIdentity(req.body);
+    const { googleSub, email: cleanEmail, name: cleanName, picture } = identity;
     const now = new Date().toISOString();
 
     // Cari akun berdasarkan Google ID terlebih dahulu
@@ -853,24 +875,9 @@ app.post('/api/auth/google', async (req, res) => {
       if (emailError) throw emailError;
 
       if (existingEmailUser) {
-        // Hubungkan Google ke akun lama dengan email terverifikasi.
-        // Password dan metode login email tetap dipertahankan.
-        const { data: updatedRow, error: updateError } =
-          await supabase
-            .from('users')
-            .update({
-              google_sub: googleSub,
-              picture,
-              last_active: now
-            })
-            .eq('id', existingEmailUser.id)
-            .select()
-            .single();
-
-        if (updateError) throw updateError;
-
-        savedUser = mapSupabaseUser(updatedRow);
-
+        return res.status(409).json({
+          error: 'Email sudah terdaftar. Gunakan metode login akun sebelumnya.'
+        });
       } else {
         // Buat akun Google baru
         const newUser = {
@@ -928,6 +935,8 @@ app.post('/api/auth/google', async (req, res) => {
       `Total Poin: ${savedUser.totalPoints || 0}`
     );
 
+    await createSession(savedUser.id, res);
+
     return res.json({
       success: true,
       isNewUser: !googleUserRow,
@@ -944,87 +953,72 @@ app.post('/api/auth/google', async (req, res) => {
   }
 });
 
-
-// =========================================================================
-// KERAS MODEL API ENDPOINTS (REPLACES YOLO)
-// =========================================================================
-
-app.get('/api/keras/status', (req, res) => {
-  res.json(getKerasStatusPayload());
-});
-
-app.post('/api/keras/predict', async (req, res) => {
-  if (process.env.VERCEL) {
-    return res.status(503).json({
-      available: false,
-      reason: 'Prediksi Python tidak tersedia di Vercel. Gunakan TensorFlow.js di browser.'
-    });
-  }
-
-  const modelPath = findPythonKerasModel();
-  const labelsPath = path.join(kerasPublicDir, 'labels.json');
-
-  if (!modelPath) {
-    return res.json({
-      available: false,
-      reason: 'File model Keras (.h5 / .keras) belum ditemukan di models/keras_raw/ atau public/models/keras/'
-    });
-  }
-
-  const { imageBase64 } = req.body || {};
-  if (!imageBase64 || typeof imageBase64 !== 'string') {
-    return res.status(400).json({ error: 'imageBase64 wajib dikirim.' });
-  }
-
-  const base64Data = imageBase64.replace(/^data:image\/\w+;base64,/, '');
-  const tmpFile = path.join(os.tmpdir(), `keras_scan_${Date.now()}_${Math.random().toString(36).slice(2)}.jpg`);
-
+app.get('/api/auth/me', requireAuth, async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   try {
-    fs.writeFileSync(tmpFile, Buffer.from(base64Data, 'base64'));
-    const scriptPath = path.join(__dirname, 'scripts', 'keras_predict.py');
-
-    const prediction = await new Promise((resolve) => {
-      const py = spawn('python', [scriptPath, modelPath, labelsPath, tmpFile], { stdio: ['ignore', 'pipe', 'pipe'] });
-      let stdout = '';
-      let stderr = '';
-
-      py.stdout.on('data', (chunk) => { stdout += chunk.toString(); });
-      py.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
-
-      py.on('close', (code) => {
-        try {
-          if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
-        } catch (e) { }
-
-        if (code !== 0) {
-          return resolve({ available: false, reason: stderr.trim() || stdout.trim() || `Python exited with code ${code}` });
-        }
-
-        try {
-          const lines = stdout.trim().split(/\r?\n/);
-          const parsed = JSON.parse(lines[lines.length - 1]);
-          return resolve({ available: true, ...parsed });
-        } catch (parseErr) {
-          return resolve({ available: false, reason: 'Output prediksi Keras tidak valid JSON.' });
-        }
-      });
-
-      py.on('error', (err) => {
-        try {
-          if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
-        } catch (e) { }
-        resolve({ available: false, reason: err.message });
-      });
-    });
-
-    res.json(prediction);
+    const { data, error } = await supabase.from('users')
+      .select('*').eq('id', req.auth.userId).single();
+    if (error) throw error;
+    return res.json({ user: sanitizeUser(mapSupabaseUser(data)) });
   } catch (err) {
-    try {
-      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
-    } catch (e) { }
-    res.status(500).json({ available: false, error: err.message });
+    console.error('[AUTH] Profile lookup failed:', err.message);
+    return res.status(503).json({ error: 'Gagal memuat akun.' });
   }
 });
+
+app.post('/api/auth/logout', async (req, res) => {
+  try {
+    await revokeSession(req, res);
+    return res.json({ success: true, message: 'Berhasil logout dari akun.' });
+  } catch (err) {
+    console.error('[AUTH] Logout failed:', err.message);
+    return res.status(503).json({ error: 'Gagal mengakhiri sesi.' });
+  }
+});
+
+
+// =========================================================================
+// SCANNER AI ENDPOINTS (YOLOv8n NANO + EfficientNetB0)
+// =========================================================================
+
+app.get(['/api/scanner/status', '/api/keras/status'], async (req, res) => {
+  res.json(await getScannerStatusPayload());
+});
+
+app.get('/api/scanner/yolo-model', (req, res) => res.status(410).json({ error: 'Inference moved to server' }));
+
+async function handleFastAPIPredict(req, res) {
+  const input = req.body?.imageBase64;
+  if (typeof input !== 'string' || !input) return res.status(400).json({error:'imageBase64 wajib dikirim.'});
+  const match = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(input);
+  const encoded = match ? match[2] : input;
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded) || encoded.length % 4 !== 0) return res.status(400).json({error:'Base64 tidak valid.'});
+  const bytes = Buffer.from(encoded, 'base64');
+  if (bytes.length > MAX_IMAGE_BYTES) return res.status(413).json({error:'Maksimum gambar 2 MiB.'});
+  let mime;
+  if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) mime = 'jpeg';
+  else if (bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) mime = 'png';
+  else if (bytes.toString('ascii',0,4) === 'RIFF' && bytes.toString('ascii',8,12) === 'WEBP') mime = 'webp';
+  else return res.status(415).json({error:'Format gambar tidak didukung.'});
+  if (!AI_KEY) return res.status(503).json({error:'AI belum dikonfigurasi.'});
+  // Explicit multipart buffer guarantees Content-Length for FastAPI middleware.
+  const boundary = 'animora-' + crypto.randomBytes(16).toString('hex');
+  const body = Buffer.concat([Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="frame.${mime}"\r\nContent-Type: image/${mime}\r\n\r\n`), bytes, Buffer.from(`\r\n--${boundary}--\r\n`)]);
+  try {
+    const upstream = await aiFetch('/predict', {method:'POST', body, headers:{'Content-Type':`multipart/form-data; boundary=${boundary}`, 'Content-Length':String(body.length)}});
+    if (upstream.status === 429) { res.setHeader('Retry-After','1'); return res.status(429).json({error:'AI sedang sibuk.'}); }
+    if ([400,413,415,422].includes(upstream.status)) return res.status(upstream.status).json({error:'Gambar ditolak oleh AI.'});
+    if (!upstream.ok) return res.status(503).json({error:'Layanan AI tidak tersedia.'});
+    const data = await upstream.json();
+    if (data.status !== 'success' || typeof data.detected !== 'boolean' || typeof data.accepted !== 'boolean') return res.status(502).json({error:'Respons AI tidak valid.'});
+    const accepted = data.detected && data.accepted && Object.hasOwn(CLASS_MAP,data.label) && Number.isFinite(data.confidence) && data.confidence >= 0.8 && data.confidence <= 1;
+    return res.json({...data, available:true, accepted, label:accepted ? data.label : 'unknown', animalKey:accepted ? CLASS_MAP[data.label] : null});
+  } catch (error) {
+    const timeout = error.name === 'TimeoutError' || error.name === 'AbortError';
+    return res.status(timeout ? 504 : 503).json({error:timeout ? 'AI timeout.' : 'Layanan AI tidak tersedia.'});
+  }
+}
+app.post(['/api/scanner/predict', '/api/keras/predict'], requireAuth, limitAI, handleFastAPIPredict);
 
 // API: Get animal educational profile
 app.get('/api/animals/:key', (req, res) => {
@@ -1039,10 +1033,35 @@ app.get('/api/animals/:key', (req, res) => {
 const GEMINI_QUIZ_CACHE = new Map();
 const GEMINI_TIMEOUT_MS = 2500;
 
-// API: Generate / get verified quiz questions
-app.post('/api/quiz/generate', async (req, res) => {
+async function createQuiz(req, res, source, animalKey, bank) {
+  const valid = bank.filter(q => q && typeof q.question === 'string' && Array.isArray(q.options) && q.options.length === 4 && q.options.every(o => typeof o === 'string') && Number.isInteger(q.correctIndex) && q.correctIndex >= 0 && q.correctIndex < 4);
+  if (valid.length < 2) throw new Error('Insufficient valid questions');
+  const questions = [...valid].sort(() => Math.random() - 0.5).slice(0, 2).map(q => {
+    const order = [0,1,2,3]; for(let i=3;i>0;i--){const k=crypto.randomInt(i+1);[order[i],order[k]]=[order[k],order[i]];}
+    return {question:q.question, options:order.map(i=>q.options[i]), correctIndex:order.indexOf(q.correctIndex), category:String(q.category||'Biologi Satwa'), explanation:String(q.explanation||'')};
+  });
+  const {data,error}=await supabase.from('quiz_sessions').insert({user_id:req.auth.userId,animal_key:animalKey,questions}).select('id').single();
+  if(error) throw error;
+  return res.json({source,animalKey,sessionId:data.id,questions:questions.map(({correctIndex,explanation,...q})=>q)});
+}
+
+app.post('/api/quiz/answer', requireAuth, limitAI, async (req,res)=>{
+  const {sessionId,questionIndex,selectedOption}=req.body||{};
+  if(typeof sessionId!=='string'||! /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionId)||!Number.isInteger(questionIndex)||questionIndex<0||questionIndex>1||!Number.isInteger(selectedOption)||selectedOption<0||selectedOption>3) return res.status(400).json({error:'Jawaban tidak valid.'});
   try {
-    const { animalKey, count = 2 } = req.body;
+    const {data,error}=await supabase.rpc('submit_quiz_answer',{p_user_id:req.auth.userId,p_session_id:sessionId,p_question_index:questionIndex,p_selected_option:selectedOption});
+    if(error){if(error.code==='P0001')return res.status(409).json({error:'Sesi kuis tidak aktif atau jawaban sudah tercatat. Periksa profil atau mulai kuis baru.'});throw error;}
+    return res.json(data);
+  }catch(e){console.error('[QUIZ]',e.message);return res.status(503).json({error:'Gagal menyimpan jawaban.'});}
+});
+
+// API: Generate / get verified quiz questions
+app.post('/api/quiz/generate', requireAuth, limitAI, async (req, res) => {
+  try {
+    const { animalKey, count = 2 } = req.body || {};
+    if (!Number.isInteger(count) || count !== 2 || !Object.hasOwn(SCIENTIFIC_FACTS, animalKey)) {
+      return res.status(400).json({ error: 'Parameter kuis tidak valid' });
+    }
     const facts = SCIENTIFIC_FACTS[animalKey];
 
     if (!facts) {
@@ -1056,12 +1075,7 @@ app.post('/api/quiz/generate', async (req, res) => {
     const cached = GEMINI_QUIZ_CACHE.get(animalKey);
     if (cached && (Date.now() - cached.createdAt < 10 * 60 * 1000)) {
       const shuffled = [...cached.questions].sort(() => 0.5 - Math.random());
-      return res.json({
-        source: 'gemini_api_cached',
-        animalKey,
-        animalName: facts.nama,
-        questions: shuffled.slice(0, count)
-      });
+      return await createQuiz(req, res, 'gemini_api_cached', animalKey, shuffled);
     }
 
     // If Gemini API is available, try generating with a strict 2.5s timeout so UI never hangs
@@ -1119,12 +1133,7 @@ KEMBALIKAN HANYA JSON MURNI tanpa markdown backticks:
             createdAt: Date.now()
           });
           const shuffled = [...parsed.questions].sort(() => 0.5 - Math.random());
-          return res.json({
-            source: 'gemini_api',
-            animalKey,
-            animalName: facts.nama,
-            questions: shuffled.slice(0, count)
-          });
+          return await createQuiz(req, res, 'gemini_api', animalKey, shuffled);
         }
       } catch (geminiError) {
         clearTimeout(timeoutId);
@@ -1134,15 +1143,10 @@ KEMBALIKAN HANYA JSON MURNI tanpa markdown backticks:
 
     // Fast verified fallback: pick 2 random from the curated 5-question bank
     const shuffled = [...fallbackQuestions].sort(() => 0.5 - Math.random());
-    res.json({
-      source: 'curated_bank',
-      animalKey,
-      animalName: facts.nama,
-      questions: shuffled.slice(0, count)
-    });
+    return await createQuiz(req, res, 'curated_bank', animalKey, shuffled);
   } catch (err) {
     console.error('Quiz generation error:', err);
-    res.status(500).json({ error: 'Gagal memuat kuis edukasi', details: err.message });
+    res.status(500).json({ error: 'Gagal memuat kuis edukasi', details: undefined });
   }
 });
 
@@ -1151,293 +1155,29 @@ KEMBALIKAN HANYA JSON MURNI tanpa markdown backticks:
 // REAL-TIME USER & LEADERBOARD DATABASE ENDPOINTS (SUPABASE)
 // =========================================================================
 
-// Legacy compatibility endpoint - Register Guest User
-app.post('/api/users/register', async (req, res) => {
-  try {
-    const { name, age, email, avatar = '🦁' } = req.body;
-
-    if (!name || !name.trim()) {
-      return res.status(400).json({
-        error: 'Nama pemain wajib diisi'
-      });
-    }
-
-    const cleanName = name.trim();
-    const cleanEmail = (email || '').trim().toLowerCase();
-    const cleanAge = parseInt(age, 10) || 12;
-    const userId = generateUserIdFromEmailOrName(cleanEmail, cleanName);
-
-    // Ambil data pengguna dari Supabase
-    const { data: users, error: fetchError } = await supabase
-      .from('users')
-      .select('*');
-
-    if (fetchError) throw fetchError;
-
-    // Periksa apakah pengguna sudah terdaftar
-    const existingRow = users.find((u) =>
-      u.id === userId ||
-      (cleanEmail && (u.email || '').toLowerCase() === cleanEmail) ||
-      (u.name || '').toLowerCase() === cleanName.toLowerCase()
-    );
-
-    if (existingRow) {
-      const existingUser = mapSupabaseUser(existingRow);
-      const now = new Date().toISOString();
-
-      const { data: updatedRow, error: updateError } = await supabase
-        .from('users')
-        .update({
-          age: cleanAge,
-          last_active: now
-        })
-        .eq('id', existingUser.id)
-        .select()
-        .single();
-
-      if (updateError) throw updateError;
-
-      const updatedUser = mapSupabaseUser(updatedRow);
-
-      logTerminalAuth('SESI LANJUTAN', updatedUser);
-
-      return res.json({
-        isNewUser: false,
-        message: 'Selamat datang kembali!',
-        user: sanitizeUser(updatedUser)
-      });
-    }
-
-    const now = new Date().toISOString();
-
-    const newUser = {
-      id: userId,
-      name: cleanName,
-      email: cleanEmail || null,
-      age: cleanAge,
-      avatar,
-      authProvider: 'guest',
-      totalPoints: 0,
-      scannedAnimals: [],
-      badges: [],
-      registeredAt: now,
-      lastActive: now,
-      sessionsCount: 0
-    };
-
-    const { data: savedRow, error: insertError } = await supabase
-      .from('users')
-      .insert({
-        id: newUser.id,
-        name: newUser.name,
-        email: newUser.email,
-        age: newUser.age,
-        avatar: newUser.avatar,
-        auth_provider: newUser.authProvider,
-        total_points: newUser.totalPoints,
-        scanned_animals: newUser.scannedAnimals,
-        badges: newUser.badges,
-        registered_at: newUser.registeredAt,
-        last_active: newUser.lastActive,
-        sessions_count: newUser.sessionsCount
-      })
-      .select()
-      .single();
-
-    if (insertError) {
-      if (insertError.code === '23505') {
-        return res.status(409).json({
-          error: 'Akun sudah terdaftar.'
-        });
-      }
-      throw insertError;
-    }
-
-    const savedUser = mapSupabaseUser(savedRow);
-
-    logTerminalAuth(
-      'PENGGUNA BARU TERDAFTAR',
-      savedUser,
-      `Umur: ${cleanAge} tahun`
-    );
-
-    return res.status(201).json({
-      isNewUser: true,
-      message: 'Pengguna baru berhasil didaftarkan!',
-      user: sanitizeUser(savedUser)
-    });
-
-  } catch (err) {
-    console.error('Error /api/users/register:', err);
-
-    return res.status(500).json({
-      error: 'Gagal mendaftarkan pengguna',
-      details: err.message
-    });
-  }
+// Legacy guest registration disabled: use verified login/register routes.
+app.post('/api/users/register', (req, res) => {
+  return res.status(410).json({ error: 'Gunakan registrasi atau login resmi.' });
 });
 
-
-// API: Update user points and unlock animal badge in Supabase
-app.post('/api/users/update-points', async (req, res) => {
-  try {
-    const {
-      userId,
-      email,
-      name,
-      pointsEarned = 0,
-      animalKey,
-      animalName
-    } = req.body;
-
-    const cleanName = (name || '').trim();
-    const cleanEmail = (email || '').trim().toLowerCase();
-    const cleanId = userId || generateUserIdFromEmailOrName(cleanEmail, cleanName);
-
-    const points = Number(pointsEarned);
-
-    if (!Number.isFinite(points) || points < 0) {
-      return res.status(400).json({
-        error: 'Jumlah poin tidak valid.'
-      });
-    }
-
-    // Cari pengguna di Supabase
-    const { data: users, error: fetchError } = await supabase
-      .from('users')
-      .select('*');
-
-    if (fetchError) throw fetchError;
-
-    let userRow = users.find((u) =>
-      u.id === cleanId ||
-      (cleanEmail && (u.email || '').toLowerCase() === cleanEmail) ||
-      (cleanName && (u.name || '').toLowerCase() === cleanName.toLowerCase())
-    );
-
-    let user;
-
-    if (userRow) {
-      user = mapSupabaseUser(userRow);
-    } else {
-      const now = new Date().toISOString();
-
-      user = {
-        id: cleanId,
-        name: cleanName || 'Pemain Satwa',
-        email: cleanEmail || null,
-        age: 12,
-        avatar: '🦁',
-        authProvider: 'session',
-        totalPoints: 0,
-        scannedAnimals: [],
-        badges: [],
-        registeredAt: now,
-        lastActive: now,
-        sessionsCount: 0
-      };
-    }
-
-    // Perbarui poin dan aktivitas pengguna
-    user.totalPoints = (user.totalPoints || 0) + points;
-    user.lastActive = new Date().toISOString();
-    user.sessionsCount = (user.sessionsCount || 0) + 1;
-
-    if (animalKey) {
-      if (!Array.isArray(user.scannedAnimals)) {
-        user.scannedAnimals = [];
-      }
-
-      if (!Array.isArray(user.badges)) {
-        user.badges = [];
-      }
-
-      if (!user.scannedAnimals.includes(animalKey)) {
-        user.scannedAnimals.push(animalKey);
-      }
-
-      if (!user.badges.includes(animalKey)) {
-        user.badges.push(animalKey);
-      }
-    }
-
-    // Simpan perubahan pengguna ke Supabase
-    const userData = {
-      id: user.id,
-      name: user.name,
-      email: user.email,
-      age: user.age,
-      avatar: user.avatar,
-      picture: user.picture || null,
-      auth_provider: user.authProvider,
-      google_sub: user.googleSub || null,
-      total_points: user.totalPoints,
-      scanned_animals: user.scannedAnimals,
-      badges: user.badges,
-      registered_at: user.registeredAt,
-      last_active: user.lastActive,
-      sessions_count: user.sessionsCount
-    };
-
-    const { data: savedRow, error: saveError } = await supabase
-      .from('users')
-      .upsert(userData, { onConflict: 'id' })
-      .select()
-      .single();
-
-    if (saveError) throw saveError;
-
-    const savedUser = mapSupabaseUser(savedRow);
-
-    // Simpan riwayat permainan ke Supabase
-    const { error: sessionError } = await supabase
-      .from('game_sessions')
-      .insert({
-        timestamp: new Date().toISOString(),
-        user_id: savedUser.id,
-        user_name: savedUser.name,
-        user_email: savedUser.email || '-',
-        user_age: savedUser.age,
-        animal_key: animalKey || null,
-        animal_name: animalName || null,
-        points_earned: points,
-        new_total_score: savedUser.totalPoints
-      });
-
-    if (sessionError) throw sessionError;
-
-    console.log(
-      `[Database Supabase] Poin diperbarui: "${savedUser.name}" (${savedUser.email || '-'}) +${points} Pts (Total: ${savedUser.totalPoints} Pts)`
-    );
-
-    return res.json({
-      success: true,
-      user: sanitizeUser(savedUser)
-    });
-
-  } catch (err) {
-    console.error('Error /api/users/update-points:', err);
-
-    return res.status(500).json({
-      error: 'Gagal memperbarui poin',
-      details: err.message
-    });
-  }
+// Temporarily fail closed until quiz scoring is verified server-side.
+app.post('/api/users/update-points', requireAuth, (req, res) => {
+  return res.status(410).json({ error: 'Gunakan endpoint jawaban kuis.' });
 });
 
 
 // API: Get all users & realtime leaderboard from Supabase
-app.get('/api/users/all', async (req, res) => {
+app.get('/api/users/all', requireAuth, async (req, res) => {
   try {
     const { data, error } = await supabase
       .from('users')
-      .select('*')
+      .select('name, avatar, total_points, scanned_animals')
       .order('total_points', { ascending: false });
 
     if (error) throw error;
 
     const users = data.map((row) =>
-      sanitizeUser(mapSupabaseUser(row))
+      ({ name: row.name, avatar: row.avatar, totalPoints: row.total_points ?? 0, scannedAnimals: row.scanned_animals ?? [] })
     );
 
     return res.json({
@@ -1449,15 +1189,14 @@ app.get('/api/users/all', async (req, res) => {
     console.error('Error /api/users/all:', err);
 
     return res.status(500).json({
-      error: 'Gagal memuat daftar pengguna',
-      details: err.message
+      error: 'Gagal memuat daftar pengguna'
     });
   }
 });
 
 
 // API: Real-time Admin Report from Supabase
-app.get('/api/admin/report', async (req, res) => {
+app.get('/api/admin/report', requireAuth, requireAdmin, async (req, res) => {
   try {
     // Ambil seluruh pengguna
     const { data: userRows, error: usersError } = await supabase
@@ -1519,15 +1258,16 @@ app.get('/api/admin/report', async (req, res) => {
     console.error('Error /api/admin/report:', err);
 
     return res.status(500).json({
-      error: 'Gagal memuat laporan admin',
-      details: err.message
+      error: 'Gagal memuat laporan admin'
     });
   }
 });
 
 
-// Fallback route for Single Page Application
+// Unknown API endpoints must return JSON, not the SPA.
+app.use('/api', (req, res) => res.status(404).json({ error: 'Endpoint not found' }));
 app.use((req, res) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return res.sendStatus(404);
   res.sendFile(path.join(publicDir, 'index.html'));
 });
 
@@ -1537,21 +1277,13 @@ export default app;
 // Jalankan server hanya ketika di localhost
 if (!process.env.VERCEL) {
   app.listen(PORT, () => {
-    const kerasStatus = getKerasStatusPayload();
-
-    const kerasLabel = kerasStatus.tfjsReady
-      ? 'TF.js Browser (model.json READY)'
-      : kerasStatus.pythonModelReady
-        ? `Python Keras (${kerasStatus.pythonModelName})`
-        : 'STANDBY (menunggu file model di public/models/keras/)';
-
     console.log(`=======================================================`);
     console.log(` AI Animal Face Detector & 3D Animal Companion Server`);
     console.log(` Running on    : http://localhost:${PORT}`);
     console.log(` Gemini API    : ${process.env.GEMINI_API_KEY ? 'ACTIVE' : 'INACTIVE (curated bank)'}`);
-    console.log(` Google OAuth  : ${process.env.GOOGLE_CLIENT_ID ? 'CONFIGURED' : 'LOCAL MODE (siap GOOGLE_CLIENT_ID)'}`);
-    console.log(` Keras Engine  : ${kerasLabel}`);
-    console.log(` Animals       : Rusa Tutul, Rusa Biasa, Iguana, Merak, Burung Dara, Angsa`);
+    console.log(` Google OAuth  : ${process.env.GOOGLE_CLIENT_ID ? 'CONFIGURED (Account Chooser + GIS)' : 'DISABLED (GOOGLE_CLIENT_ID belum tersedia)'}`);
+    console.log(` AI Proxy     : ${AI_KEY ? "CONFIGURED" : "MISSING KEY"} (FastAPI)`);
+    console.log(` Animals       : Ayam, Rusa, Bebek, Iguana, Merak, Merpati, Rusa Tutul, Angsa`);
     console.log(`=======================================================`);
   });
 }

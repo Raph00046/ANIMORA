@@ -6,6 +6,7 @@
 import { getCurrentUser, getLeaderboard } from './db.js';
 import { ANIMALS } from './animals_data.js';
 
+const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export class LeaderboardManager {
   constructor(options = {}) {
     this.containerElement = options.containerElement;
@@ -32,9 +33,9 @@ export class LeaderboardManager {
       <div class="leaderboard-container animate-fade-in">
         <!-- Player Overview Hero Card -->
         <div class="player-hero-banner glass-panel">
-          <div class="player-trophy-avatar">${user?.avatar || '🏆'}</div>
+          <div class="player-trophy-avatar">${esc(user?.avatar || '🏆')}</div>
           <div class="player-details">
-            <h2>${playerName} <span class="player-age-sub">(${playerAge} Th)</span></h2>
+            <h2>${esc(playerName)} <span class="player-age-sub">(${esc(playerAge)} Th)</span></h2>
             <p class="player-badge-rank">Peringkat #${rank} • Penjelajah Web AR Satwa</p>
           </div>
           <div class="player-score-stat">
@@ -49,7 +50,7 @@ export class LeaderboardManager {
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; gap: 10px; flex-wrap: wrap;">
             <h3 class="section-card-title">Koleksi Lencana Satwa AR</h3>
             <span class="badges-counter-pill">
-              ${scannedKeys.length} / 6 Dikuasai
+              ${scannedKeys.length} / ${Object.keys(ANIMALS).length} Dikuasai
             </span>
           </div>
           <p style="font-size: 0.88rem; color: var(--text-secondary); margin-bottom: 14px;">
@@ -104,9 +105,9 @@ export class LeaderboardManager {
                           : `#${idx + 1}`
                       }
                     </td>
-                    <td><strong>${entry.name}</strong></td>
+                    <td><strong>${esc(entry.name)}</strong></td>
                     <td>${entry.age || '-'} th</td>
-                    <td class="tbl-animal-col">${entry.animalName || '-'}</td>
+                    <td class="tbl-animal-col">${esc(ANIMALS[entry.animalName]?.name || entry.animalName || '-')}</td>
                     <td class="tbl-score-col">${entry.score} pts</td>
                   </tr>
                 `

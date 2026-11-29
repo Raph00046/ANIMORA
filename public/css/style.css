@@ -356,6 +356,12 @@ p.page-subtitle {
   box-shadow: 0 6px 16px rgba(65, 102, 68, 0.14);
 }
 
+.google-gsi-wrap {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 10px;
+}
+
 .btn-large {
   padding: 16px 34px;
   font-size: 1.08rem;

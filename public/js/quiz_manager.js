@@ -5,10 +5,11 @@
  * - Fallbacks to verified local scientific bank if offline
  */
 
-import { QUIZ_BANK, ANIMALS } from './animals_data.js';
-import { addPoints } from './db.js';
+import { ANIMALS } from './animals_data.js';
+
 import { sounds } from './audio_fx.js';
 
+const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export class QuizManager {
   constructor(options = {}) {
     this.containerElement = options.containerElement;
@@ -36,36 +37,20 @@ export class QuizManager {
 
     this.renderLoading();
 
-    const controller = new AbortController();
-    const fetchTimeout = setTimeout(() => controller.abort(), 3000);
-
+    this.sessionId = null;
     try {
-      const response = await fetch('/api/quiz/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ animalKey, count: 2 }),
-        signal: controller.signal
-      });
-      clearTimeout(fetchTimeout);
+      const response = await fetch('/api/quiz/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({animalKey,count:2}),signal:AbortSignal.timeout(15000)});
+      if(response.status===401){window.dispatchEvent(new Event('animora-session-expired'));return;}
+      const data=await response.json();
+      if(!response.ok||!data.sessionId||data.questions?.length!==2)throw new Error(data.error||'Kuis tidak tersedia');
+      this.sessionId=data.sessionId;this.questions=data.questions;this.renderQuestion();
+    }catch(e){this.renderFailure(e.message);}
+  }
 
-      if (response.ok) {
-        const data = await response.json();
-        if (data && Array.isArray(data.questions) && data.questions.length >= 2) {
-          this.questions = data.questions;
-          this.renderQuestion();
-          return;
-        }
-      }
-    } catch (err) {
-      clearTimeout(fetchTimeout);
-      console.warn('Backend quiz fetch timed out/failed, using local verified bank:', err.message);
-    }
-
-    const bank = QUIZ_BANK[animalKey] || QUIZ_BANK.rusa_tutul;
-    const shuffled = [...bank].sort(() => 0.5 - Math.random());
-    this.questions = shuffled.slice(0, 2);
-
-    this.renderQuestion();
+  renderFailure(message){
+    this.containerElement.innerHTML=`<div class="glass-panel"><p>${esc(message)}</p><button class="btn-primary" id="retry-quiz">Mulai kuis baru</button> <button class="btn-primary" id="quiz-profile">Lihat papan peringkat</button></div>`;
+    this.containerElement.querySelector('#retry-quiz').onclick=()=>this.startQuiz(this.currentAnimalKey);
+    this.containerElement.querySelector('#quiz-profile').onclick=()=>this.onQuizComplete({});
   }
 
   renderLoading() {
@@ -100,14 +85,14 @@ export class QuizManager {
       <div class="quiz-arena-card glass-panel animate-fade-in">
         <div class="quiz-meta-bar">
           <div class="quiz-counter-tag">${animal.icon || '🐾'} Soal ${questionNumber} dari ${totalQuestions}</div>
-          <div class="quiz-category-tag">${q.category || 'Biologi Satwa'}</div>
+          <div class="quiz-category-tag">${esc(q.category || 'Biologi Satwa')}</div>
         </div>
 
         <div class="quiz-progress-track">
           <div class="quiz-progress-bar" style="width: ${(questionNumber / totalQuestions) * 100}%"></div>
         </div>
 
-        <h3 class="quiz-question-title">${q.question}</h3>
+        <h3 class="quiz-question-title">${esc(q.question)}</h3>
 
         <div class="quiz-options-list" id="quiz-options-container">
           ${q.options
@@ -115,7 +100,7 @@ export class QuizManager {
               (opt, idx) => `
               <button class="quiz-choice-btn" data-index="${idx}">
                 <span class="choice-key">${optionLetters[idx]}</span>
-                <span class="choice-text">${opt}</span>
+                <span class="choice-text">${esc(opt)}</span>
               </button>
             `
             )
@@ -156,16 +141,28 @@ export class QuizManager {
     if (this.selectedOption === null || this.hasAnsweredCurrent) return;
 
     const q = this.questions[this.currentQuestionIndex];
-    const isCorrect = this.selectedOption === q.correctIndex;
+
     const feedbackBox = this.containerElement.querySelector('#quiz-feedback-box');
     const submitBtn = this.containerElement.querySelector('#btn-submit-answer');
     const choiceBtns = this.containerElement.querySelectorAll('.quiz-choice-btn');
 
     this.hasAnsweredCurrent = true;
+    submitBtn.disabled=true;
+    submitBtn.textContent='Memvalidasi jawaban...';
+    let result;
+    try {
+      const response=await fetch('/api/quiz/answer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:this.sessionId,questionIndex:this.currentQuestionIndex,selectedOption:this.selectedOption}),signal:AbortSignal.timeout(15000)});
+      if(response.status===401){window.dispatchEvent(new Event('animora-session-expired'));return;}
+      result=await response.json();if(!response.ok)throw new Error(result.error||'Validasi gagal');
+    }catch(e){this.renderFailure(e.message);return;}
+    const isCorrect=result.correct===true;
+    this.scoreEarnedInSession=result.sessionPoints;
+    q.correctIndex=result.correctIndex;q.explanation=result.explanation;
+
 
     if (isCorrect) {
       sounds.playSuccess();
-      this.scoreEarnedInSession += 10;
+
       choiceBtns[q.correctIndex].classList.add('correct');
 
       feedbackBox.className = 'quiz-feedback-banner feedback-success animate-pop';
@@ -173,7 +170,7 @@ export class QuizManager {
         <div class="feedback-icon-box">🎉</div>
         <div class="feedback-text-box">
           <h4>Hebat! Jawaban Anda Benar (+10 Poin)</h4>
-          <p>${q.explanation || 'Pengetahuan ilmiah Anda tentang satwa ini sangat akurat.'}</p>
+          <p>${esc(q.explanation || 'Pengetahuan ilmiah Anda tentang satwa ini sangat akurat.')}</p>
         </div>
       `;
       feedbackBox.classList.remove('hidden');
@@ -226,23 +223,6 @@ export class QuizManager {
   }
 
   async completeSession() {
-    const animal = ANIMALS[this.currentAnimalKey] || {};
-    try {
-      const updatedUser = await addPoints(this.scoreEarnedInSession, this.currentAnimalKey, animal.name);
-      this.onQuizComplete({
-        animalKey: this.currentAnimalKey,
-        animalName: animal.name,
-        pointsEarned: this.scoreEarnedInSession,
-        user: updatedUser
-      });
-    } catch (err) {
-      console.error('Failed to save quiz points:', err);
-      this.onQuizComplete({
-        animalKey: this.currentAnimalKey,
-        animalName: animal.name,
-        pointsEarned: this.scoreEarnedInSession,
-        user: null
-      });
-    }
+    this.onQuizComplete({animalKey:this.currentAnimalKey,pointsEarned:this.scoreEarnedInSession});
   }
 }

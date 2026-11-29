@@ -128,6 +128,46 @@ export const ANIMALS = {
     lightColor: '#eff6ff',
     icon: '🦢',
     sampleKeywords: ['angsa', 'swan', 'cygnus', 'angsa putih', 'mute swan']
+  },
+
+  ayam: {
+    key: 'ayam',
+    name: 'Ayam',
+    englishName: 'Domestic Chicken',
+    latin: 'Gallus gallus domesticus',
+    classification: 'Aves (Ordo Galliformes, Famili Phasianidae)',
+    dietType: 'Omnivora',
+    habitat: 'Peternakan, pekarangan pedesaan, hutan semak (nenek moyang ayam hutan merah Asia Tenggara).',
+    diet: 'Biji-bijian, jagung, dedak, cacing tanah, serangga kecil, dan sayuran hijau.',
+    physicalTraits: 'Memiliki jengger merah berdaging di atas kepala, pial di bawah paruh, paruh pendek runcing, serta cakar kuat untuk mengais tanah.',
+    reproduction: 'Ovipar (bertelur). Induk betina bertelur sekitar 8 hingga 12 butir per periode dan mengeraminya selama 21 hari.',
+    funFact: 'Ayam adalah kerabat dekat burung merak dalam famili Phasianidae dan mampu mengenali lebih dari 100 wajah sesama ayam maupun manusia!',
+    modelType: 'chicken_bird',
+    badge: '🐔 Pengais Fajar',
+    color: '#dc2626',
+    lightColor: '#fee2e2',
+    icon: '🐔',
+    sampleKeywords: ['ayam', 'chicken', 'rooster', 'hen', 'gallus']
+  },
+
+  bebek: {
+    key: 'bebek',
+    name: 'Bebek',
+    englishName: 'Domestic Duck',
+    latin: 'Anas platyrhynchos domesticus',
+    classification: 'Aves (Ordo Anseriformes, Famili Anatidae)',
+    dietType: 'Omnivora',
+    habitat: 'Perairan tawar tenang, kolam, sawah berair, rawa, dan tepi sungai.',
+    diet: 'Tanaman air, keong kecil, serangga air, cacing, ikan kecil, serta biji-bijian.',
+    physicalTraits: 'Paruh pipih lebar dengan tepi bergerigi halus untuk menyaring makanan di air, kaki berselaput untuk berenang, dan bulu berlapis minyak anti-air.',
+    reproduction: 'Ovipar (bertelur). Bebek bertelur 8 hingga 15 butir di sarang kering dekat air dan menetas setelah sekitar 28 hari.',
+    funFact: 'Bulu bebek dilapisi minyak khusus dari kelenjar uropigial sehingga tetap kering meski berjam-jam berenang di air!',
+    modelType: 'duck_bird',
+    badge: '🦆 Perenang Lincah',
+    color: '#0d9488',
+    lightColor: '#ccfbf1',
+    icon: '🦆',
+    sampleKeywords: ['bebek', 'duck', 'itik', 'anas']
   }
 };
 
@@ -390,6 +430,60 @@ export const QUIZ_BANK = {
       correctIndex: 0,
       category: 'Makanan',
       explanation: 'Angsa membenamkan leher panjangnya ke dalam air untuk mencabut tanaman air, akar teratai, ganggang, dan moluska kecil.'
+    }
+  ],
+
+  ayam: [
+    {
+      id: 'ay_q1',
+      question: 'Apakah nama ilmiah dari Ayam peliharaan?',
+      options: ['Gallus gallus domesticus', 'Anas platyrhynchos', 'Pavo muticus', 'Columba livia'],
+      correctIndex: 0,
+      category: 'Nama Ilmiah',
+      explanation: 'Ayam peliharaan memiliki nama ilmiah Gallus gallus domesticus dan berasal dari famili Phasianidae.'
+    },
+    {
+      id: 'ay_q2',
+      question: 'Berapa hari lama masa pengeraman telur Ayam hingga menetas?',
+      options: ['7 hari', '21 hari', '45 hari', '60 hari'],
+      correctIndex: 1,
+      category: 'Cara Berkembang Biak',
+      explanation: 'Induk ayam mengerami telurnya secara ovipar selama sekitar 21 hari hingga menetas.'
+    },
+    {
+      id: 'ay_q3',
+      question: 'Berdasarkan jenis makanannya, Ayam tergolong ke dalam hewan apa?',
+      options: ['Karnivora murni', 'Omnivora (pemakan biji-bijian, tumbuhan, dan serangga/cacing)', 'Piscivora', 'Herbivora murni'],
+      correctIndex: 1,
+      category: 'Makanan',
+      explanation: 'Ayam adalah omnivora yang memakan biji-bijian, jagung, dedaunan, cacing, serta serangga kecil.'
+    }
+  ],
+
+  bebek: [
+    {
+      id: 'bb_q1',
+      question: 'Mengapa bulu Bebek tidak basah kuyup saat berenang lama di air?',
+      options: ['Karena bulunya terbuat dari plastik', 'Karena dilapisi minyak alami anti-air dari kelenjar uropigial', 'Karena bebek tidak menyentuh air', 'Karena air menguap seketika'],
+      correctIndex: 1,
+      category: 'Fakta Unik',
+      explanation: 'Bebek melapisi bulunya dengan minyak dari kelenjar uropigial di pangkal ekor sehingga bersifat kedap air.'
+    },
+    {
+      id: 'bb_q2',
+      question: 'Apa fungsi kaki berselaput yang dimiliki oleh Bebek?',
+      options: ['Untuk memanjat pohon tinggi', 'Membantu mendayung dan berenang cepat di air', 'Untuk menggali batu karang', 'Untuk menangkap burung di udara'],
+      correctIndex: 1,
+      category: 'Ciri Fisik',
+      explanation: 'Selaput di antara jari kaki bebek bekerja seperti dayung yang mendorong tubuhnya dengan efisien saat berenang.'
+    },
+    {
+      id: 'bb_q3',
+      question: 'Apakah nama ilmiah dari Bebek domestik?',
+      options: ['Anas platyrhynchos domesticus', 'Cygnus olor', 'Gallus gallus domesticus', 'Columba livia'],
+      correctIndex: 0,
+      category: 'Nama Ilmiah',
+      explanation: 'Nama ilmiah Bebek domestik adalah Anas platyrhynchos domesticus dari famili Anatidae.'
     }
   ]
 };

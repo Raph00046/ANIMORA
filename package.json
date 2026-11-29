@@ -21,7 +21,6 @@
   "dependencies": {
     "@google/genai": "^3.0.0",
     "@supabase/supabase-js": "^2.119.2",
-    "@tensorflow/tfjs": "^4.20.0",
     "cors": "^2.8.6",
     "dotenv": "^18.0.9",
     "express": "^5.3.0",

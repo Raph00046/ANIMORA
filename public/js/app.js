@@ -26,9 +26,10 @@ class App {
     this.selectedAvatar = '🦁';
     this.authMode = 'login'; // 'login' | 'register'
     this.googleConfig = { googleConfigured: false, googleClientId: '' };
+    this.googleTokenClient = null;
 
     // Subsystem Managers
-    this.kerasDetector = null;
+    this.scannerDetector = null;
     this.arManager = null;
     this.quizManager = null;
     this.leaderboardManager = null;
@@ -41,10 +42,12 @@ class App {
     this.bindDomElements();
     this.setupSubsystems();
     this.bindGlobalEvents();
+    window.addEventListener('animora-session-expired',()=>{this.updateNavbarUser(null);this.showPage('auth');});
     this.setupHologramCardInteraction();
     await this.loadGoogleAuthConfig();
 
     const existingUser = await getCurrentUser();
+    this.initialUser=existingUser;
     this.updateNavbarUser(existingUser);
     if (existingUser) {
       this.updateIDCardPreview(
@@ -66,7 +69,7 @@ class App {
   runLoadingSequence() {
     const phases = [
       { pct: 25, text: 'Menyiapkan ruang Web AR...', delay: 220 },
-      { pct: 60, text: 'Memuat modul deteksi Keras AI...', delay: 780 },
+      { pct: 60, text: 'Memeriksa koneksi AI server...', delay: 780 },
       { pct: 88, text: 'Menyiapkan autentikasi & database...', delay: 1400 },
       { pct: 100, text: 'Siap! Membuka Login & Daftar...', delay: 1950 }
     ];
@@ -87,7 +90,7 @@ class App {
 
     setTimeout(() => {
       this.setAuthMode('login');
-      this.showPage('auth');
+      this.showPage(this.initialUser ? 'instructions' : 'auth');
     }, 2300);
   }
 
@@ -126,6 +129,7 @@ class App {
     this.btnGoogleLogin = document.getElementById('btn-google-login');
     this.btnGoogleRegister = document.getElementById('btn-google-register');
     this.googleGsiWrap = document.getElementById('google-gsi-login-wrap');
+    this.googleGsiRegisterWrap = document.getElementById('google-gsi-register-wrap');
 
     this.formRegister = document.getElementById('form-register');
     this.inputName = document.getElementById('input-name');
@@ -203,14 +207,14 @@ class App {
   }
 
   setupSubsystems() {
-    this.kerasDetector = new KerasDetector({
+    this.scannerDetector = new KerasDetector({
       videoElement: this.scannerVideo,
       overlayCanvas: this.scannerCanvas,
       onAnimalDetected: (detection) => {
         this.onAnimalScanned(detection);
       },
       onModelStatusChange: (status) => {
-        this.updateKerasStatusUI(status);
+        this.updateScannerStatusUI(status);
       }
     });
 
@@ -241,7 +245,7 @@ class App {
     });
   }
 
-  updateKerasStatusUI(status) {
+  updateScannerStatusUI(status) {
     if (!status) return;
     if (this.kerasModelBadge) {
       this.kerasModelBadge.textContent = `🧠 ${status.label}`;
@@ -255,7 +259,7 @@ class App {
       this.kerasModelDetail.textContent = status.detail || '';
     }
     if (this.scannerHudTelemetry) {
-      this.scannerHudTelemetry.textContent = `${status.label} • MEDIAPIPE GUARD: ON`;
+      this.scannerHudTelemetry.textContent = `${status.label} • MEDIAPIPE GUARD`;
     }
   }
 
@@ -296,23 +300,67 @@ class App {
   }
 
   setupGoogleGSI(clientId) {
-    if (!window.google?.accounts?.id) return;
-
-    window.google.accounts.id.initialize({
-      client_id: clientId,
-      callback: async (response) => {
-        try {
-          const user = await loginWithGoogle({
-            credential: response.credential,
-            avatar: this.selectedAvatar
-          });
-
-          this.handleAuthSuccess(user, 'Login dengan Google berhasil!');
-        } catch (err) {
-          this.showAuthAlert(err.message, 'error');
+    if (window.google?.accounts?.id) {
+      window.google.accounts.id.initialize({
+        client_id: clientId,
+        ux_mode: 'popup',
+        callback: async (response) => {
+          try {
+            const user = await loginWithGoogle({
+              credential: response.credential,
+              avatar: this.selectedAvatar
+            });
+            this.handleAuthSuccess(user, 'Login dengan Google berhasil!');
+          } catch (err) {
+            this.showAuthAlert(err.message, 'error');
+          }
         }
-      }
-    });
+      });
+
+      const renderOfficialBtn = (container, textMode) => {
+        if (!container) return;
+        container.innerHTML = '';
+        container.classList.remove('hidden');
+        window.google.accounts.id.renderButton(container, {
+          type: 'standard',
+          theme: 'outline',
+          size: 'large',
+          text: textMode,
+          shape: 'rectangular',
+          width: 320
+        });
+      };
+
+      renderOfficialBtn(this.googleGsiWrap, 'signin_with');
+      renderOfficialBtn(this.googleGsiRegisterWrap, 'signup_with');
+    }
+
+    if (window.google?.accounts?.oauth2) {
+      this.googleTokenClient = window.google.accounts.oauth2.initTokenClient({
+        client_id: clientId,
+        scope: 'openid email profile',
+        prompt: 'select_account',
+        callback: async (tokenResponse) => {
+          if (tokenResponse?.error) {
+            this.showAuthAlert('Pemilihan akun Google dibatalkan atau gagal.', 'error');
+            return;
+          }
+          if (!tokenResponse?.access_token) {
+            this.showAuthAlert('Token akun Google tidak diterima.', 'error');
+            return;
+          }
+          try {
+            const user = await loginWithGoogle({
+              accessToken: tokenResponse.access_token,
+              avatar: this.selectedAvatar
+            });
+            this.handleAuthSuccess(user, 'Login dengan Google berhasil!');
+          } catch (err) {
+            this.showAuthAlert(err.message, 'error');
+          }
+        }
+      });
+    }
   }
 
 
@@ -359,7 +407,7 @@ class App {
     if (this.btnLogout) {
       this.btnLogout.addEventListener('click', async () => {
         sounds.playClick();
-        await logoutUser();
+        try { await logoutUser(); } catch(e) { alert(e.message); return; }
         this.updateNavbarUser(null);
         this.updateIDCardPreview('Penjelajah Satwa', 15, 'belum-login@email.com', '🦁', 'STATUS: TELAH LOGOUT');
         this.setAuthMode('login');
@@ -453,13 +501,15 @@ class App {
       }
     });
 
-    // Google Login Buttons
+    // Google Login Buttons (opens device Google Account Chooser via OAuth2 prompt: 'select_account')
     const triggerGoogleFlow = () => {
       sounds.playClick();
-      if (this.googleConfig.googleConfigured && window.google?.accounts?.id) {
+      if (this.googleConfig.googleConfigured && this.googleTokenClient) {
+        this.googleTokenClient.requestAccessToken({ prompt: 'select_account' });
+      } else if (this.googleConfig.googleConfigured && window.google?.accounts?.id) {
         window.google.accounts.id.prompt();
       } else {
-        this.googleLocalModal?.classList.remove('hidden');
+        this.showAuthAlert('Google OAuth belum tersedia. Gunakan email.', 'error');
       }
     };
 
@@ -470,6 +520,7 @@ class App {
       this.googleLocalModal?.classList.add('hidden');
     });
 
+    /* Disabled legacy Google fallback
     this.googleQuickAccounts.forEach((btn) => {
       btn.addEventListener('click', async () => {
         sounds.playClick();
@@ -504,6 +555,7 @@ class App {
       }
     });
 
+    */
     // Instructions -> Scanner
     this.btnStartGame.addEventListener('click', () => {
       sounds.playClick();
@@ -513,32 +565,32 @@ class App {
     // Scanner Zoom Controls
     this.btnZoomIn.addEventListener('click', () => {
       sounds.playClick();
-      this.kerasDetector.zoomIn();
+      this.scannerDetector.zoomIn();
       this.updateZoomDisplay();
     });
 
     this.btnZoomOut.addEventListener('click', () => {
       sounds.playClick();
-      this.kerasDetector.zoomOut();
+      this.scannerDetector.zoomOut();
       this.updateZoomDisplay();
     });
 
     this.btnZoomReset.addEventListener('click', () => {
       sounds.playClick();
-      this.kerasDetector.resetZoom();
+      this.scannerDetector.resetZoom();
       this.updateZoomDisplay();
     });
 
     if (this.btnScanCapture) {
       this.btnScanCapture.addEventListener('click', () => {
         sounds.playClick();
-        this.kerasDetector.instantLockCurrentTarget();
+        this.scannerDetector.instantLockCurrentTarget();
       });
     }
 
     this.btnToggleCamera.addEventListener('click', async () => {
       sounds.playClick();
-      await this.kerasDetector.toggleCamera();
+      if (!this.scannerDetector.uploading) await this.scannerDetector.toggleCamera();
     });
 
     const toggleElementFullscreen = (el, onToggleCallback) => {
@@ -607,9 +659,17 @@ class App {
 
     this.fileUploadInput.addEventListener('change', async (e) => {
       if (e.target.files && e.target.files[0]) {
-        sounds.playScanLock();
         const file = e.target.files[0];
-        await this.kerasDetector.scanUploadedFile(file);
+        e.target.value = "";
+        if (this.scannerDetector.uploading) return;
+        this.btnUploadPhoto.disabled = true;
+        this.btnToggleCamera.disabled = true;
+        try {
+          await this.scannerDetector.scanUploadedFile(file);
+        } finally {
+          this.btnUploadPhoto.disabled = false;
+          this.btnToggleCamera.disabled = false;
+        }
       }
     });
 
@@ -619,7 +679,7 @@ class App {
           sounds.playScanLock();
           const key = btn.dataset.animal;
           if (key && ANIMALS[key]) {
-            this.kerasDetector.simulateScanAnimal(key);
+            this.scannerDetector.simulateScanAnimal(key);
           }
         });
       });
@@ -628,6 +688,9 @@ class App {
     this.btnCloseModal.addEventListener('click', () => {
       sounds.playClick();
       this.animalFactCard.classList.add('hidden');
+      if (this.currentPage === 'scanner') {
+        this.scannerDetector.resumeScanning();
+      }
     });
 
     this.btnView3D.addEventListener('click', () => {
@@ -714,8 +777,8 @@ class App {
   }
 
   updateZoomDisplay() {
-    if (this.zoomIndicator && this.kerasDetector) {
-      this.zoomIndicator.textContent = `${this.kerasDetector.zoomLevel.toFixed(1)}x`;
+    if (this.zoomIndicator && this.scannerDetector) {
+      this.zoomIndicator.textContent = `${this.scannerDetector.zoomLevel.toFixed(1)}x`;
     }
   }
 
@@ -744,6 +807,24 @@ class App {
   onAnimalScanned(detection) {
     if (!detection) return;
 
+    if (detection.uploadStatus) {
+      if (this.detectionStatusPill) {
+        this.detectionStatusPill.textContent = detection.uploadStatus;
+        this.detectionStatusPill.style.borderColor = '#b45309';
+        this.detectionStatusPill.style.color = '#78350f';
+      }
+      return;
+    }
+
+    if (detection.modelError) {
+      if (this.detectionStatusPill) {
+        this.detectionStatusPill.textContent = `⚠️ ${detection.modelError}`;
+        this.detectionStatusPill.style.borderColor = '#dc2626';
+        this.detectionStatusPill.style.color = '#991b1b';
+      }
+      return;
+    }
+
     if (detection.isHuman) {
       if (this.detectionStatusPill) {
         this.detectionStatusPill.innerHTML = `👤 <strong>Manusia (Person)</strong> Terdeteksi (${Math.round(
@@ -755,11 +836,11 @@ class App {
       return;
     }
 
-    if (detection.unsupportedSpecies) {
+    if (detection.lowConfidence) {
       if (this.detectionStatusPill) {
-        this.detectionStatusPill.innerHTML = `🐾 <strong>${detection.name}</strong> terdeteksi (${Math.round(
-          detection.confidence * 100
-        )}%) — Model 3D AR khusus 6 satwa target!`;
+        this.detectionStatusPill.innerHTML = `⚠️ <strong>Keyakinan rendah (${Math.round(
+          (detection.confidence || 0) * 100
+        )}%)</strong> — Minimal 80% untuk mengunci hasil. Coba foto yang lebih jelas!`;
         this.detectionStatusPill.style.borderColor = '#b45309';
         this.detectionStatusPill.style.color = '#78350f';
       }
@@ -769,11 +850,11 @@ class App {
     if (detection.searching || detection.noObject) {
       if (this.detectionStatusPill) {
         if (detection.loadingModel) {
-          this.detectionStatusPill.innerHTML = `⏳ Memuat model Keras MobileNetV2...`;
+          this.detectionStatusPill.innerHTML = `⏳ Memuat model YOLOv8n & EfficientNetB0...`;
           this.detectionStatusPill.style.borderColor = '#416644';
           this.detectionStatusPill.style.color = '#2C482E';
         } else {
-          this.detectionStatusPill.innerHTML = `🚫 <strong>Tidak ada objek</strong> — Arahkan kamera ke satwa!`;
+          this.detectionStatusPill.innerHTML = `🚫 <strong>Tidak ada hewan terdeteksi</strong> — Arahkan kamera ke satwa!`;
           this.detectionStatusPill.style.borderColor = '#677A69';
           this.detectionStatusPill.style.color = '#485C4A';
         }
@@ -783,9 +864,7 @@ class App {
 
     if (detection.scanning) {
       if (this.detectionStatusPill) {
-        this.detectionStatusPill.innerHTML = `🎯 Keras mendeteksi <strong>${detection.candidateName}</strong> (${Math.round(
-          detection.progress * 100
-        )}%) — Tahan posisi atau klik layar!`;
+        this.detectionStatusPill.innerHTML = `🎯 YOLOv8n mendeteksi objek → <strong>EfficientNetB0 menganalisis...</strong> (${detection.validCount || 0}/4 konsisten, tahan posisi!)`;
         this.detectionStatusPill.style.borderColor = '#416644';
         this.detectionStatusPill.style.color = '#2C482E';
       }
@@ -826,6 +905,7 @@ class App {
   }
 
   async showPage(pageName) {
+    if (!['welcome','auth'].includes(pageName) && !await getCurrentUser()) {pageName='auth';this.updateNavbarUser(null);}
     this.currentPage = pageName;
 
     // Hide header during splash loading screen, show on all other pages
@@ -844,7 +924,7 @@ class App {
     });
 
     if (pageName !== 'scanner') {
-      this.kerasDetector.stopCamera();
+      this.scannerDetector.stopCamera();
     }
     if (pageName !== 'ar') {
       this.arManager.stop();
@@ -857,7 +937,7 @@ class App {
     }
 
     if (pageName === 'scanner') {
-      await this.kerasDetector.startCamera();
+      await this.scannerDetector.startCamera();
       this.updateZoomDisplay();
     } else if (pageName === 'ar') {
       if (this.arSpeciesTitle) {
