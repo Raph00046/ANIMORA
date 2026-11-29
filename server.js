@@ -5,7 +5,7 @@ import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import { supabase } from './supabase.js';
-import { requireAuth as validateSession, revokeSession } from './middleware/auth.js';
+import { requireAuth as validateSession, revokeSession, createSession } from './middleware/auth.js';
 import { nesamateLogin } from './middleware/nesamate.js';
 import { requireAdmin } from './middleware/admin.js';
 
@@ -38,11 +38,53 @@ app.use('/api', (req, res, next) => {
 });
 app.use(express.json({ limit: '4mb' }));
 
+// Temporary test access: a separate non-admin account, disabled by default.
+const TEST_USER_ID = 'animora_internal_tester_v1';
+function testEnabled() {
+  return process.env.ANIMORA_TEST_MODE === 'true' &&
+    /^[a-f0-9]{64}$/.test(process.env.ANIMORA_TEST_PASSWORD || '');
+}
+function testPage(res, status = 200, message = '') {
+  res.set({'Cache-Control':'no-store','Referrer-Policy':'no-referrer',
+    'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"});
+  return res.status(status).type('html').send(`<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ANIMORA Testing</title><style>body{font:16px system-ui;background:#e2e3dd;color:#1e3120;display:grid;place-items:center;min-height:95vh;margin:0}main{background:#faf8ed;padding:28px;border-radius:20px;width:min(340px,80vw)}input,button{box-sizing:border-box;width:100%;padding:12px;margin-top:12px;border-radius:8px}button{background:#416644;color:white;border:0}a{color:#416644}</style><main><h1>ANIMORA Testing</h1><p>Akses khusus pengujian internal.</p><p role="alert">${message}</p><form method="post" action="/api/auth/test"><label for="password">Password testing</label><input id="password" name="password" type="password" required maxlength="64" autocomplete="current-password"><button>Masuk testing</button></form><p><a href="/">Kembali ke ANIMORA</a></p></main></html>`);
+}
+app.get('/test', (req,res) => testEnabled() ? testPage(res) : res.sendStatus(404));
+app.post('/api/auth/test', express.urlencoded({extended:false,limit:'2kb'}), async (req,res) => {
+  if (!testEnabled()) return res.sendStatus(404);
+  const password = req.body?.password;
+  if (typeof password !== 'string' || !/^[a-f0-9]{64}$/.test(password) ||
+      !crypto.timingSafeEqual(Buffer.from(password),Buffer.from(process.env.ANIMORA_TEST_PASSWORD)))
+    return testPage(res,401,'Password testing tidak valid.');
+  try {
+    const find = () => supabase.from('users').select('id,role,auth_provider,nesamate_visitor_id').eq('id',TEST_USER_ID).maybeSingle();
+    let {data:user,error} = await find();
+    if (error) throw error;
+    if (!user) {
+      const result = await supabase.from('users').insert({id:TEST_USER_ID,name:'ANIMORA Tester',email:null,age:null,role:'user',auth_provider:'test',nesamate_visitor_id:null});
+      if (result.error && result.error.code !== '23505') throw result.error;
+      const retry = await find();
+      if (retry.error) throw retry.error;
+      user = retry.data;
+    }
+    if (!user || user.role !== 'user' || user.auth_provider !== 'test' || user.nesamate_visitor_id != null)
+      return testPage(res,409,'Profil testing tidak sesuai.');
+    await createSession(user.id,res);
+    return res.redirect(303,'/');
+  } catch {
+    return testPage(res,503,'Database atau sesi tidak tersedia.');
+  }
+});
+
 function requireAuth(req,res,next) {
   return validateSession(req,res,async () => {
     try {
       const {data,error} = await supabase.from('users').select('role,auth_provider,nesamate_visitor_id').eq('id',req.auth.userId).single();
       if (error) throw error;
+      if (req.auth.userId === TEST_USER_ID || data.auth_provider === 'test') {
+        if (testEnabled() && req.auth.userId === TEST_USER_ID && data.role === 'user' && data.auth_provider === 'test' && data.nesamate_visitor_id == null) return next();
+        return res.status(401).json({error:'Sesi testing dinonaktifkan'});
+      }
       if (data.role !== 'admin' && (data.auth_provider !== 'nesamate' || data.nesamate_visitor_id == null))
         return res.status(401).json({error:'Silakan masuk melalui aplikasi NesaMate'});
       next();
@@ -762,10 +804,8 @@ app.post('/api/users/update-points', requireAuth, (req, res) => {
 // API: Get all users & realtime leaderboard from Supabase
 app.get('/api/users/all', requireAuth, async (req, res) => {
   try {
-    const { data, error } = await supabase
-      .from('users')
-      .select('name, avatar, total_points, scanned_animals')
-      .order('total_points', { ascending: false });
+    const query = supabase.from('users').select('name, avatar, total_points, scanned_animals');
+    const {data,error} = await (req.auth.userId === TEST_USER_ID ? query.eq('id',TEST_USER_ID) : query.neq('auth_provider','test')).order('total_points',{ascending:false});
 
     if (error) throw error;
 
