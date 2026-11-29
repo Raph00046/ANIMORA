@@ -3,6 +3,18 @@
 
 <head>
   <meta charset="UTF-8">
+  <meta name="referrer" content="no-referrer">
+  <script>
+    (() => {
+      const url = new URL(location.href);
+      if (url.searchParams.has('t')) {
+        const tokens = url.searchParams.getAll('t');
+        window.__animoraEntryToken = tokens.length === 1 ? tokens[0] : '';
+        url.searchParams.delete('t');
+        history.replaceState(null, '', url.pathname + url.search + url.hash);
+      }
+    })();
+  </script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>Animal Companion AR — Deteksi Satwa YOLOv8n + EfficientNetB0 & Web AR 3D</title>
 
@@ -54,20 +66,20 @@
       </div>
 
       <div class="nav-user-info" id="nav-user-info">
-        <a href="/admin.html" target="_blank" class="user-pill user-pill-link" title="Lihat database pemain realtime">
+        <a id="nav-admin-link" hidden href="/admin.html" target="_blank" rel="noopener noreferrer" class="user-pill user-pill-link" title="Lihat database pemain realtime">
           📊 Data Pemain
         </a>
         <span class="user-pill" id="nav-user-badge">👤 Tamu Penjelajah</span>
         <span class="points-pill" id="nav-points-badge">⭐ 0 Poin</span>
-        <button id="btn-nav-auth" class="btn-nav-auth" type="button">Login / Daftar</button>
+        <button id="btn-nav-auth" class="btn-nav-auth" type="button">NesaMate</button>
         <button id="btn-logout" class="btn-logout hidden" type="button" title="Keluar dari akun">
-          🚪 Logout
+          🚪 Keluar
         </button>
       </div>
     </header>
 
     <!-- =========================================================================
-         PAGE 0: LOADING SCREEN (OTOMATIS MASUK KE LOGIN & PENDAFTARAN)
+         PAGE 0: LOADING SCREEN (AUTENTIKASI NESAMATE)
          ========================================================================= -->
     <section id="page-welcome" class="page-view loading-screen-view animate-fade-in">
       <div class="glass-panel loading-screen-card">
@@ -97,151 +109,15 @@
     </section>
 
     <!-- =========================================================================
-         PAGE 1: LOGIN & DAFTAR AKUN (EMAIL/PASSWORD + GOOGLE + ID CARD)
+         PAGE 1: AKSES NESAMATE
          ========================================================================= -->
     <section id="page-auth" class="page-view page-hidden">
-      <div class="page-header-block">
-        <h2 class="page-title">Masuk atau Daftar Akun Penjelajah</h2>
-        <p class="page-subtitle">Simpan progres poin, lencana satwa, dan riwayat scan dengan Email & Kata Sandi atau
-          akun Google Anda.</p>
-      </div>
-
-      <div class="register-layout">
-        <!-- Auth Box -->
-        <div class="register-form-box glass-panel">
-          <!-- Tombol Switcher Login & Daftar -->
-          <div class="auth-tabs-switcher">
-            <button type="button" id="tab-login" class="auth-tab-btn active">Login</button>
-            <button type="button" id="tab-register" class="auth-tab-btn">Daftar</button>
-          </div>
-
-          <div id="auth-alert" class="auth-alert hidden"></div>
-
-          <!-- FORM LOGIN (Email + Kata Sandi) -->
-          <form id="form-login">
-            <div class="input-floating-group">
-              <label for="login-email">Alamat Email</label>
-              <input type="email" id="login-email" placeholder="nama@email.com" required autocomplete="email">
-            </div>
-
-            <div class="input-floating-group">
-              <label for="login-password">Kata Sandi</label>
-              <input type="password" id="login-password" placeholder="Masukkan kata sandi..." required
-                autocomplete="current-password">
-            </div>
-
-            <button type="submit" class="btn-primary btn-large" style="width: 100%;">
-              Login Sekarang 🔐
-            </button>
-
-            <div class="auth-divider">atau pilih akun Google dari perangkat</div>
-
-            <div id="google-gsi-login-wrap" class="google-gsi-wrap hidden"></div>
-
-            <button type="button" id="btn-google-login" class="btn-google">
-              <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
-                <path fill="#EA4335"
-                  d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
-                <path fill="#4285F4"
-                  d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
-                <path fill="#FBBC05"
-                  d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
-                <path fill="#34A853"
-                  d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
-              </svg>
-              <span>Pilih Akun Google di Perangkat</span>
-            </button>
-          </form>
-
-          <!-- FORM DAFTAR (Nama, Umur, Avatar, Email, Kata Sandi) -->
-          <form id="form-register" class="hidden">
-            <div class="avatar-selection-label">Pilih Avatar Penjelajahmu:</div>
-            <div class="avatar-selector-grid">
-              <button type="button" class="avatar-choice selected" data-avatar="🦁">🦁</button>
-              <button type="button" class="avatar-choice" data-avatar="🦊">🦊</button>
-              <button type="button" class="avatar-choice" data-avatar="🦉">🦉</button>
-              <button type="button" class="avatar-choice" data-avatar="🐬">🐬</button>
-              <button type="button" class="avatar-choice" data-avatar="🐼">🐼</button>
-            </div>
-
-            <div class="input-row-2">
-              <div class="input-floating-group">
-                <label for="input-name">Nama Lengkap</label>
-                <input type="text" id="input-name" placeholder="Nama lengkap..." required autocomplete="name">
-              </div>
-              <div class="input-floating-group">
-                <label for="input-age">Umur</label>
-                <input type="number" id="input-age" placeholder="15" min="3" max="100" required>
-              </div>
-            </div>
-
-            <div class="input-floating-group">
-              <label for="register-email">Email</label>
-              <input type="email" id="register-email" placeholder="nama@email.com" required autocomplete="email">
-            </div>
-
-            <div class="input-floating-group">
-              <label for="register-password">Kata Sandi (min. 6 karakter)</label>
-              <input type="password" id="register-password" placeholder="Buat kata sandi..." minlength="6" required
-                autocomplete="new-password">
-            </div>
-
-            <button type="submit" class="btn-primary btn-large" style="width: 100%;">
-              Daftar & Simpan Akun 🚀
-            </button>
-
-            <div class="auth-divider">atau pilih akun Google dari perangkat</div>
-
-            <div id="google-gsi-register-wrap" class="google-gsi-wrap hidden"></div>
-
-            <button type="button" id="btn-google-register" class="btn-google">
-              <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
-                <path fill="#EA4335"
-                  d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
-                <path fill="#4285F4"
-                  d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
-                <path fill="#FBBC05"
-                  d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
-                <path fill="#34A853"
-                  d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
-              </svg>
-              <span>Daftar dengan Akun Google</span>
-            </button>
-          </form>
-        </div>
-
-        <!-- Explorer ID Card Preview -->
-        <div class="hologram-id-wrapper">
-          <div class="hologram-id-card" id="hologram-card">
-            <div class="id-card-chip">
-              <div class="sim-chip"></div>
-              <span class="id-badge-tag">AR EXPLORER PASS</span>
-            </div>
-
-            <div class="id-card-body">
-              <div class="id-avatar-preview" id="preview-avatar">🦁</div>
-              <div class="id-info">
-                <h3 id="preview-name">Penjelajah Satwa</h3>
-                <p id="preview-age">15 Tahun • Penjelajah Web AR</p>
-                <p id="preview-email" style="font-size: 0.78rem; opacity: 0.82; margin-top: 2px;">belum-login@email.com
-                </p>
-                <span class="id-status-chip" id="preview-auth-status">STATUS: SIAP MASUK</span>
-              </div>
-            </div>
-
-            <div class="id-card-footer">
-              <span>AKUN: TERSIMPAN SERVER & DB</span>
-              <span>ENGINE: YOLOv8n + EfficientNetB0</span>
-            </div>
-          </div>
-
-          <div class="auth-tip-card">
-            <strong>💡 Transparansi Terminal & Database:</strong><br>
-            Setiap proses <strong>Daftar</strong>, <strong>Login Email</strong>, <strong>Login Google</strong>, dan
-            <strong>Logout</strong> diproses oleh server dengan data akun tersimpan di
-            database Supabase.
-          </div>
-        </div>
+      <div class="glass-panel loading-screen-card" style="margin: 24px auto; text-align:center;">
+        <div class="loading-emblem-orb" style="margin: 0 auto 20px;">🐾</div>
+        <h2 class="page-title">Masuk melalui NesaMate</h2>
+        <p class="page-subtitle">Silakan masuk melalui aplikasi NesaMate dan buka Pos 5 — ANIMORA.</p>
+        <div id="auth-alert" class="auth-alert hidden" role="status" aria-live="polite"></div>
+        <a class="btn-primary btn-large" href="https://nesamate.vercel.app/" style="display:inline-block; text-decoration:none;">Buka NesaMate</a>
       </div>
     </section>
 
@@ -441,56 +317,6 @@
         <button id="btn-view-3d" class="btn-primary btn-large" style="width: 100%;" type="button">
           Melihat 3D Hewan Companion 🦚
         </button>
-      </div>
-    </div>
-
-    <!-- Modal Pilih Akun Google (Fallback saat GOOGLE_CLIENT_ID belum diset di .env) -->
-    <div id="google-local-modal" class="modal-overlay hidden">
-      <div class="modal-dossier animate-pop" style="max-width: 460px;">
-        <button id="btn-close-google-modal" class="modal-close-btn" title="Tutup" type="button">✕</button>
-
-        <div class="dossier-header" style="margin-bottom: 14px;">
-          <h2 class="dossier-title" style="font-size: 1.4rem;">Pilih Akun Google</h2>
-          <p style="font-size: 0.85rem; color: var(--text-secondary); margin-top: 4px;">
-            <code>GOOGLE_CLIENT_ID</code> di <code>.env</code> belum diisi, gunakan login Google cepat di bawah (tetap
-            tersimpan & tercatat di terminal).
-          </p>
-        </div>
-
-        <div id="google-quick-accounts" style="margin-bottom: 14px;">
-          <button type="button" class="google-account-option" data-g-name="Belinda Prameswari"
-            data-g-email="belinda.explorer@gmail.com">
-            <div class="google-avatar-circle">B</div>
-            <div>
-              <div style="font-weight: 800; color: var(--primary-dark);">Belinda Prameswari</div>
-              <div style="font-size: 0.8rem; color: var(--text-muted);">belinda.explorer@gmail.com</div>
-            </div>
-          </button>
-          <button type="button" class="google-account-option" data-g-name="Kevin Ferdianto"
-            data-g-email="kevin.satwa@gmail.com">
-            <div class="google-avatar-circle">K</div>
-            <div>
-              <div style="font-weight: 800; color: var(--primary-dark);">Kevin Ferdianto</div>
-              <div style="font-size: 0.8rem; color: var(--text-muted);">kevin.satwa@gmail.com</div>
-            </div>
-          </button>
-        </div>
-
-        <div class="auth-divider" style="margin: 12px 0;">atau ketik akun Google Anda</div>
-
-        <form id="form-google-local">
-          <div class="input-floating-group">
-            <label for="google-local-name">Nama Google</label>
-            <input type="text" id="google-local-name" placeholder="Nama lengkap Anda" required>
-          </div>
-          <div class="input-floating-group">
-            <label for="google-local-email">Email Gmail</label>
-            <input type="email" id="google-local-email" placeholder="nama@gmail.com" required>
-          </div>
-          <button type="submit" class="btn-primary" style="width: 100%;">
-            Lanjutkan dengan Google ✓
-          </button>
-        </form>
       </div>
     </div>
 

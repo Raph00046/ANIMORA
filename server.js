@@ -5,15 +5,12 @@ import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import { supabase } from './supabase.js';
-import { createSession, requireAuth, revokeSession } from './middleware/auth.js';
+import { requireAuth as validateSession, revokeSession } from './middleware/auth.js';
+import { nesamateLogin } from './middleware/nesamate.js';
 import { requireAdmin } from './middleware/admin.js';
-import { OAuth2Client } from 'google-auth-library';
 
 dotenv.config();
 
-const googleClient = new OAuth2Client(
-  process.env.GOOGLE_CLIENT_ID
-);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -41,6 +38,18 @@ app.use('/api', (req, res, next) => {
 });
 app.use(express.json({ limit: '4mb' }));
 
+function requireAuth(req,res,next) {
+  return validateSession(req,res,async () => {
+    try {
+      const {data,error} = await supabase.from('users').select('role,auth_provider,nesamate_visitor_id').eq('id',req.auth.userId).single();
+      if (error) throw error;
+      if (data.role !== 'admin' && (data.auth_provider !== 'nesamate' || data.nesamate_visitor_id == null))
+        return res.status(401).json({error:'Silakan masuk melalui aplikasi NesaMate'});
+      next();
+    } catch { return res.status(503).json({error:'Authentication service unavailable'}); }
+  });
+}
+
 async function limitAI(req, res, next) {
   try {
     const { data, error } = await supabase.rpc('check_ai_rate_limit', { p_user_id: req.auth.userId });
@@ -58,26 +67,17 @@ async function limitAI(req, res, next) {
 
 // Static frontend and Three.js browser modules.
 const publicDir = path.join(__dirname, 'public');
+app.use((req, res, next) => {
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  if (req.query.t !== undefined) res.setHeader('Cache-Control', 'no-store');
+  next();
+});
 app.use(express.static(publicDir));
 app.use('/node_modules/three', express.static(path.join(__dirname, 'node_modules', 'three')));
 
 // =========================================================================
 // AUTHENTICATION HELPERS (PASSWORD HASHING & TERMINAL AUDIT LOGGING)
 // =========================================================================
-
-function hashPassword(password) {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
-  return { salt, hash: derived };
-}
-
-function verifyPassword(password, salt, expectedHash) {
-  if (!salt || !expectedHash) return false;
-  const derived = crypto.scryptSync(password, salt, 64);
-  const expectedBuf = Buffer.from(expectedHash, 'hex');
-  if (derived.length !== expectedBuf.length) return false;
-  return crypto.timingSafeEqual(derived, expectedBuf);
-}
 
 function sanitizeUser(user) {
   if (!user) return null;
@@ -107,30 +107,6 @@ function mapSupabaseUser(row) {
     lastActive: row.last_active,
     sessionsCount: row.sessions_count ?? 0
   };
-}
-
-function generateUserIdFromEmailOrName(email, name) {
-  if (email && email.trim()) {
-    return 'user_' + email.trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
-  }
-  return 'user_' + (name || 'player').trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
-}
-
-function logTerminalAuth(eventType, user, extra = '') {
-  const timestamp = new Date().toLocaleString('id-ID');
-  const emailLabel = user?.email ? user.email : 'tanpa-email';
-  const providerLabel = user?.authProvider || 'email';
-  console.log('-------------------------------------------------------');
-  console.log(`[AUTH TERMINAL LOG] ${eventType}`);
-  console.log(`  Waktu    : ${timestamp}`);
-  console.log(`  Nama     : ${user?.name || '-'}`);
-  console.log(`  Email    : ${emailLabel}`);
-  console.log(`  Metode   : ${providerLabel}`);
-  console.log(`  User ID  : ${user?.id || '-'}`);
-  if (extra) {
-    console.log(`  Info     : ${extra}`);
-  }
-  console.log('-------------------------------------------------------');
 }
 
 // =========================================================================
@@ -564,394 +540,11 @@ app.get('/api/status', async (req, res) => {
 // =========================================================================
 
 app.get('/api/auth/config', (req, res) => {
-  const googleClientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
-  res.json({
-    googleConfigured: Boolean(googleClientId),
-    googleClientId
-  });
+  res.json({googleConfigured:false, googleClientId:'', authProvider:'nesamate'});
 });
-
-
-app.post('/api/auth/register', async (req, res) => {
-  try {
-    const { name, age, email, password, avatar = '🦁' } = req.body;
-    const cleanName = (name || '').trim();
-    const cleanEmail = (email || '').trim().toLowerCase();
-    const cleanAge = parseInt(age, 10) || 15;
-
-    if (!cleanName) {
-      return res.status(400).json({ error: 'Nama lengkap wajib diisi.' });
-    }
-
-    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      return res.status(400).json({ error: 'Format email tidak valid.' });
-    }
-
-    if (!password || password.length < 6) {
-      return res.status(400).json({ error: 'Kata sandi minimal 6 karakter.' });
-    }
-
-    // Periksa apakah email sudah terdaftar di Supabase
-    const { data: existingUser, error: checkError } = await supabase
-      .from('users')
-      .select('id')
-      .eq('email', cleanEmail)
-      .maybeSingle();
-
-    if (checkError) throw checkError;
-
-    if (existingUser) {
-      return res.status(409).json({
-        error: 'Email sudah terdaftar. Silakan login menggunakan email dan kata sandi Anda.'
-      });
-    }
-
-    const { salt, hash } = hashPassword(password);
-    const now = new Date().toISOString();
-
-    const newUser = {
-      id: generateUserIdFromEmailOrName(cleanEmail, cleanName),
-      name: cleanName,
-      email: cleanEmail,
-      age: cleanAge,
-      avatar,
-      authProvider: 'email',
-      passwordSalt: salt,
-      passwordHash: hash,
-      totalPoints: 0,
-      scannedAnimals: [],
-      badges: [],
-      registeredAt: now,
-      lastActive: now,
-      sessionsCount: 0
-    };
-
-    // Simpan ke format kolom Supabase
-    const { data: savedRow, error: insertError } = await supabase
-      .from('users')
-      .insert({
-        id: newUser.id,
-        name: newUser.name,
-        email: newUser.email,
-        age: newUser.age,
-        avatar: newUser.avatar,
-        auth_provider: newUser.authProvider,
-        password_salt: newUser.passwordSalt,
-        password_hash: newUser.passwordHash,
-        total_points: newUser.totalPoints,
-        scanned_animals: newUser.scannedAnimals,
-        badges: newUser.badges,
-        registered_at: newUser.registeredAt,
-        last_active: newUser.lastActive,
-        sessions_count: newUser.sessionsCount
-      })
-      .select()
-      .single();
-
-    if (insertError) {
-      if (insertError.code === '23505') {
-        return res.status(409).json({
-          error: 'Email atau akun sudah terdaftar.'
-        });
-      }
-      throw insertError;
-    }
-
-    const savedUser = mapSupabaseUser(savedRow);
-
-    logTerminalAuth(
-      'DAFTAR AKUN BARU (EMAIL)',
-      savedUser,
-      `Umur: ${cleanAge} tahun`
-    );
-
-    await createSession(savedUser.id, res);
-
-    res.status(201).json({
-      isNewUser: true,
-      message: 'Akun berhasil didaftarkan dan tersimpan!',
-      user: sanitizeUser(savedUser)
-    });
-
-  } catch (err) {
-    console.error('Error /api/auth/register:', err);
-    res.status(500).json({
-      error: 'Gagal mendaftarkan akun'
-    });
-  }
-});
-
-
-
-app.post('/api/auth/login', async (req, res) => {
-  try {
-    const { email, password } = req.body;
-    const cleanEmail = (email || '').trim().toLowerCase();
-
-    if (!cleanEmail || !password) {
-      return res.status(400).json({
-        error: 'Email dan kata sandi wajib diisi.'
-      });
-    }
-
-    const { data: userRow, error: fetchError } = await supabase
-      .from('users')
-      .select('*')
-      .eq('email', cleanEmail)
-      .maybeSingle();
-
-    if (fetchError) throw fetchError;
-
-    if (!userRow) {
-      return res.status(401).json({
-        error: 'Email belum terdaftar. Silakan klik tombol Daftar terlebih dahulu.'
-      });
-    }
-
-    const user = mapSupabaseUser(userRow);
-
-    if (user.authProvider === 'google' && !user.passwordHash) {
-      return res.status(400).json({
-        error: 'Akun ini terdaftar via Google. Silakan gunakan tombol Login dengan Google.'
-      });
-    }
-
-    const isMatch = verifyPassword(
-      password,
-      user.passwordSalt,
-      user.passwordHash
-    );
-
-    if (!isMatch) {
-      console.log(
-        `[AUTH TERMINAL LOG] GAGAL LOGIN (Password salah) untuk email: ${cleanEmail}`
-      );
-
-      return res.status(401).json({
-        error: 'Kata sandi salah. Silakan periksa kembali.'
-      });
-    }
-
-    const now = new Date().toISOString();
-
-    const { error: updateError } = await supabase
-      .from('users')
-      .update({ last_active: now })
-      .eq('id', user.id);
-
-    if (updateError) throw updateError;
-
-    user.lastActive = now;
-
-    logTerminalAuth(
-      'LOGIN BERHASIL (EMAIL & KATA SANDI)',
-      user,
-      `Total Poin: ${user.totalPoints || 0}`
-    );
-
-    await createSession(user.id, res);
-
-    return res.json({
-      message: 'Login berhasil! Selamat datang kembali.',
-      user: sanitizeUser(user)
-    });
-  } catch (err) {
-    console.error('Error /api/auth/login:', err);
-
-    return res.status(500).json({
-      error: 'Gagal melakukan login'
-    });
-  }
-});
-
-
-
-async function resolveGoogleIdentity(body) {
-  const { credential, accessToken } = body || {};
-  const configuredClientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
-
-  if (credential) {
-    if (!configuredClientId) {
-      throw new Error('Konfigurasi Google Client ID belum tersedia.');
-    }
-    const ticket = await googleClient.verifyIdToken({
-      idToken: credential,
-      audience: configuredClientId
-    });
-    const payload = ticket.getPayload();
-    if (!payload || !payload.sub || !payload.email || payload.email_verified !== true) {
-      throw new Error('Identitas akun Google tidak valid atau belum terverifikasi.');
-    }
-    return {
-      googleSub: payload.sub,
-      email: payload.email.trim().toLowerCase(),
-      name: payload.name || payload.email.split('@')[0],
-      picture: payload.picture || null
-    };
-  }
-
-  if (accessToken) {
-    if (!configuredClientId) {
-      throw new Error('Konfigurasi Google Client ID belum tersedia.');
-    }
-    // Verifikasi token audience agar hanya token milik aplikasi ini yang diterima
-    const tokenInfoRes = await fetch(
-      `https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(accessToken)}`
-    );
-    if (!tokenInfoRes.ok) {
-      throw new Error('Token akses Google tidak valid atau kedaluwarsa.');
-    }
-    const tokenInfo = await tokenInfoRes.json();
-    const tokenAudience = tokenInfo.aud || tokenInfo.azp || '';
-    if (tokenAudience !== configuredClientId) {
-      throw new Error('Client ID token Google tidak cocok dengan aplikasi.');
-    }
-
-    const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-      headers: { Authorization: `Bearer ${accessToken}` }
-    });
-    if (!userInfoRes.ok) {
-      throw new Error('Gagal mengambil profil akun Google dari perangkat.');
-    }
-    const userInfo = await userInfoRes.json();
-    if (!userInfo.sub || !userInfo.email || userInfo.email_verified !== true) {
-      throw new Error('Email akun Google belum terverifikasi.');
-    }
-    return {
-      googleSub: userInfo.sub,
-      email: userInfo.email.trim().toLowerCase(),
-      name: userInfo.name || userInfo.email.split('@')[0],
-      picture: userInfo.picture || null
-    };
-  }
-
-  throw new Error('Token Google tidak ditemukan.');
-}
-
-app.post('/api/auth/google', async (req, res) => {
-  try {
-    const { avatar = '🦁' } = req.body || {};
-    const identity = await resolveGoogleIdentity(req.body);
-    const { googleSub, email: cleanEmail, name: cleanName, picture } = identity;
-    const now = new Date().toISOString();
-
-    // Cari akun berdasarkan Google ID terlebih dahulu
-    const { data: googleUserRow, error: googleSearchError } =
-      await supabase
-        .from('users')
-        .select('*')
-        .eq('google_sub', googleSub)
-        .maybeSingle();
-
-    if (googleSearchError) throw googleSearchError;
-
-    let savedUser;
-
-    if (googleUserRow) {
-      // Akun Google sudah pernah login
-      const { data: updatedRow, error: updateError } =
-        await supabase
-          .from('users')
-          .update({
-            last_active: now
-          })
-          .eq('id', googleUserRow.id)
-          .select()
-          .single();
-
-      if (updateError) throw updateError;
-
-      savedUser = mapSupabaseUser(updatedRow);
-
-    } else {
-      // Periksa apakah email sudah terdaftar
-      const { data: existingEmailUser, error: emailError } =
-        await supabase
-          .from('users')
-          .select('*')
-          .eq('email', cleanEmail)
-          .maybeSingle();
-
-      if (emailError) throw emailError;
-
-      if (existingEmailUser) {
-        return res.status(409).json({
-          error: 'Email sudah terdaftar. Gunakan metode login akun sebelumnya.'
-        });
-      } else {
-        // Buat akun Google baru
-        const newUser = {
-          id: `google_${googleSub}`,
-          name: cleanName,
-          email: cleanEmail,
-          age: 15,
-          avatar,
-          picture,
-          authProvider: 'google',
-          googleSub,
-          passwordSalt: null,
-          passwordHash: null,
-          totalPoints: 0,
-          scannedAnimals: [],
-          badges: [],
-          registeredAt: now,
-          lastActive: now,
-          sessionsCount: 0
-        };
-
-        const { data: insertedRow, error: insertError } =
-          await supabase
-            .from('users')
-            .insert({
-              id: newUser.id,
-              name: newUser.name,
-              email: newUser.email,
-              age: newUser.age,
-              avatar: newUser.avatar,
-              picture: newUser.picture,
-              auth_provider: newUser.authProvider,
-              google_sub: newUser.googleSub,
-              password_salt: null,
-              password_hash: null,
-              total_points: 0,
-              scanned_animals: [],
-              badges: [],
-              registered_at: now,
-              last_active: now,
-              sessions_count: 0
-            })
-            .select()
-            .single();
-
-        if (insertError) throw insertError;
-
-        savedUser = mapSupabaseUser(insertedRow);
-      }
-    }
-
-    logTerminalAuth(
-      'LOGIN BERHASIL (GOOGLE)',
-      savedUser,
-      `Total Poin: ${savedUser.totalPoints || 0}`
-    );
-
-    await createSession(savedUser.id, res);
-
-    return res.json({
-      success: true,
-      isNewUser: !googleUserRow,
-      message: 'Login dengan Google berhasil!',
-      user: sanitizeUser(savedUser)
-    });
-
-  } catch (err) {
-    console.error('Error /api/auth/google:', err);
-
-    return res.status(401).json({
-      error: 'Gagal login dengan Google. Silakan coba kembali.'
-    });
-  }
-});
+app.post('/api/auth/nesamate', nesamateLogin);
+app.post(['/api/auth/register','/api/auth/login','/api/auth/google'], (req,res) =>
+  res.status(410).json({error:'Silakan masuk melalui aplikasi NesaMate'}));
 
 app.get('/api/auth/me', requireAuth, async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
@@ -1281,7 +874,7 @@ if (!process.env.VERCEL) {
     console.log(` AI Animal Face Detector & 3D Animal Companion Server`);
     console.log(` Running on    : http://localhost:${PORT}`);
     console.log(` Gemini API    : ${process.env.GEMINI_API_KEY ? 'ACTIVE' : 'INACTIVE (curated bank)'}`);
-    console.log(` Google OAuth  : ${process.env.GOOGLE_CLIENT_ID ? 'CONFIGURED (Account Chooser + GIS)' : 'DISABLED (GOOGLE_CLIENT_ID belum tersedia)'}`);
+    console.log(` NesaMate      : ${process.env.NESAMATE_POS_KEY ? 'CONFIGURED' : 'MISSING KEY'}`);
     console.log(` AI Proxy     : ${AI_KEY ? "CONFIGURED" : "MISSING KEY"} (FastAPI)`);
     console.log(` Animals       : Ayam, Rusa, Bebek, Iguana, Merak, Merpati, Rusa Tutul, Angsa`);
     console.log(`=======================================================`);

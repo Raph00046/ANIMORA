@@ -48,63 +48,22 @@ export async function openDB() {
 }
 
 function clearLocalSession(){for(const key of ['active_user_id','active_user_name','active_user_email'])localStorage.removeItem(key);}
-async function persistUserLocally(user){clearLocalSession();return user;}
-/**
- * Register a new account with Email & Password
- */
-export async function registerWithEmail({ name, age, email, password, avatar = '🦁' }) {
-  const res = await fetch('/api/auth/register', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, age, email, password, avatar })
-  });
-
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || 'Gagal mendaftar akun');
+export async function loginWithNesaMate(token) {
+  clearLocalSession();
+  if (typeof token !== 'string' || !/^[A-Za-z0-9._~-]{1,8192}$/.test(token)) {
+    throw new Error('Token tidak valid. Buka kembali Pos 5 melalui NesaMate.');
   }
-
-  await persistUserLocally(data.user);
-  return data.user;
-}
-
-/**
- * Login existing account with Email & Password
- */
-export async function loginWithEmail({ email, password }) {
-  const res = await fetch('/api/auth/login', {
-    method: 'POST',
+  const res = await fetch('/api/auth/nesamate', {
+    method: 'POST', credentials: 'same-origin', cache: 'no-store',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password })
+    body: JSON.stringify({ token }), signal: AbortSignal.timeout(20000)
   });
-
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || 'Gagal login');
-  }
-
-  await persistUserLocally(data.user);
-  return data.user;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.success !== true) throw new Error(data.error || 'Gagal masuk melalui NesaMate.');
 }
-
-/**
- * Login / Register with Google (OAuth credential OR local Google picker fallback)
- */
-export async function loginWithGoogle(payload) {
-  const res = await fetch('/api/auth/google', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  });
-
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || 'Gagal login dengan Google');
-  }
-
-  await persistUserLocally(data.user);
-  return data.user;
-}
+export async function registerWithEmail(){throw new Error('Silakan masuk melalui aplikasi NesaMate');}
+export async function loginWithEmail(){throw new Error('Silakan masuk melalui aplikasi NesaMate');}
+export async function loginWithGoogle(){throw new Error('Silakan masuk melalui aplikasi NesaMate');}
 
 export async function logoutUser(){
  const res=await fetch('/api/auth/logout',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:'{}'});
