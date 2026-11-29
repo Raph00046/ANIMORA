@@ -11,6 +11,8 @@ export class ParticleBackground {
     this.particles = [];
     this.mouse = { x: null, y: null, radius: 130 };
     this.animId = null;
+    this.paused = false;
+    this.lastFrame = 0;
 
     this.init();
   }
@@ -29,7 +31,7 @@ export class ParticleBackground {
       this.mouse.y = null;
     });
 
-    const count = Math.min(Math.floor((this.canvas.width * this.canvas.height) / 14000), 75);
+    const count = Math.min(Math.floor((this.canvas.width * this.canvas.height) / 22000), 35);
     this.particles = [];
     const colors = [
       'rgba(65, 102, 68, ',
@@ -58,8 +60,18 @@ export class ParticleBackground {
     this.canvas.height = window.innerHeight;
   }
 
+  setPaused(paused) {
+    this.paused = paused;
+    if (paused) { cancelAnimationFrame(this.animId); this.animId = null; }
+    else if (this.animId === null) this.animate();
+  }
+
   animate() {
+    if(this.paused || !this.ctx)return;
     this.animId = requestAnimationFrame(() => this.animate());
+    const now = performance.now();
+    if(document.hidden || now-this.lastFrame<33)return;
+    this.lastFrame=now;
     const w = this.canvas.width;
     const h = this.canvas.height;
     this.ctx.clearRect(0, 0, w, h);

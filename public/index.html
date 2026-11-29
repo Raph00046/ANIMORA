@@ -16,7 +16,7 @@
     })();
   </script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Animal Companion AR — Deteksi Satwa YOLOv8n + EfficientNetB0 & Web AR 3D</title>
+  <title>ANIMORA — Jelajahi Dunia Satwa</title>
 
   <!-- Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -60,8 +60,8 @@
       <div class="logo-area" id="nav-logo-home" title="Beranda">
         <div class="logo-hologram">🐾</div>
         <div class="logo-text">
-          <h1>Animal Companion AR</h1>
-          <span class="tagline">YOLOv8n + EfficientNetB0 & 3D Edu-Companion</span>
+          <h1>ANIMORA</h1>
+          <span class="tagline">Jelajahi Dunia Satwa</span>
         </div>
       </div>
 
@@ -88,10 +88,10 @@
         </div>
 
         <div class="welcome-pill-badge" style="margin-bottom: 12px;">
-          🌿 Web AR Edukasi Satwa • YOLOv8n + EfficientNetB0
+          🌿 Petualangan Edukasi Satwa
         </div>
 
-        <h2 class="loading-app-title">Animal Companion AR</h2>
+        <h2 class="loading-app-title">ANIMORA</h2>
         <p class="loading-app-subtitle">
           Deteksi Satwa Cerdas & Pendamping 3D Interaktif
         </p>
@@ -101,7 +101,7 @@
             <div id="loading-progress-bar" class="loading-progress-fill"></div>
           </div>
           <div class="loading-meta-row">
-            <span id="loading-status-text">Menyiapkan ruang Web AR...</span>
+            <span id="loading-status-text">Menyiapkan petualangan...</span>
             <strong id="loading-percent">0%</strong>
           </div>
         </div>
@@ -128,33 +128,30 @@
       <div class="glass-panel animate-fade-in">
         <div class="page-header-block">
           <h2 class="page-title">Petunjuk Permainan & Cara Bermain</h2>
-          <p class="page-subtitle">Empat tahapan cerdas untuk mengenali satwa dengan YOLOv8n (Nano), EfficientNetB0, dan
-            Web AR 3D.</p>
+          <p class="page-subtitle">Kenali satwa, temui teman 3D, jawab kuis, dan kumpulkan lencana.</p>
         </div>
 
         <div class="instructions-deck">
           <div class="instruction-tile">
             <div class="tile-step-badge">1</div>
             <div class="tile-icon-orb">🔍</div>
-            <h3 class="tile-title">Scan Satwa (YOLOv8n + EfficientNetB0)</h3>
-            <p class="tile-desc"><strong>YOLOv8n</strong> mendeteksi lokasi objek satwa secara real-time, lalu
-              <strong>EfficientNetB0</strong> mengklasifikasikan 8 spesies satwa.
+            <h3 class="tile-title">Pindai Satwa</h3>
+            <p class="tile-desc">Arahkan kamera ke satwa atau unggah foto untuk mengenali salah satu dari delapan jenis satwa.
             </p>
           </div>
 
           <div class="instruction-tile">
             <div class="tile-step-badge">2</div>
             <div class="tile-icon-orb">🦚</div>
-            <h3 class="tile-title">3D Animal Companion</h3>
-            <p class="tile-desc">Kamera depan aktif! Model 3D satwa hidup akan muncul di samping wajahmu menggunakan
-              <strong>MediaPipe</strong> dan <strong>Three.js</strong>.
+            <h3 class="tile-title">Teman Satwa 3D</h3>
+            <p class="tile-desc">Temui satwa 3D di sampingmu melalui kamera depan. Geser dan ubah ukurannya sesukamu.
             </p>
           </div>
 
           <div class="instruction-tile">
             <div class="tile-step-badge">3</div>
             <div class="tile-icon-orb">🎯</div>
-            <h3 class="tile-title">Kuis Edukasi Gemini</h3>
+            <h3 class="tile-title">Kuis Edukasi</h3>
             <p class="tile-desc">Jawab 2 kuis acak tentang nama latin, habitat, dan cara berkembang biak. Dapatkan +10
               poin untuk tiap jawaban benar!</p>
           </div>
@@ -163,14 +160,14 @@
             <div class="tile-step-badge">4</div>
             <div class="tile-icon-orb">🏆</div>
             <h3 class="tile-title">Papan Skor & Koleksi</h3>
-            <p class="tile-desc">Koleksi 8 lencana satwa dan pantau peringkat skormu di papan leaderboard yang tersimpan
-              pada akun Anda.</p>
+            <p class="tile-desc">Koleksi 8 lencana satwa dan pantau peringkat skormu di papan peringkat yang tersimpan
+              pada akunmu.</p>
           </div>
         </div>
 
         <div style="text-align: center;">
           <button id="btn-start-game" class="btn-primary btn-large animate-pulse" type="button">
-            Buka Scanner YOLOv8n Sekarang 📷
+            Mulai Jelajah 📷
           </button>
         </div>
       </div>
@@ -182,16 +179,15 @@
     <section id="page-scanner" class="page-view page-hidden">
       <div class="glass-panel animate-fade-in">
         <div class="page-header-block">
-          <h2 class="page-title">Langkah 1: Pemindaian Satwa (YOLOv8n + EfficientNetB0)</h2>
-          <p class="page-subtitle">Arahkan kamera ke hewan atau unggah foto: YOLOv8n mendeteksi bounding box dan
-            EfficientNetB0 mengklasifikasikan spesiesnya.</p>
+          <h2 class="page-title">Langkah 1: Pindai Satwa</h2>
+          <p class="page-subtitle">Arahkan kamera ke satwa atau unggah foto untuk mengenali jenisnya.</p>
         </div>
 
         <!-- Status Bar Model YOLOv8n + EfficientNetB0 -->
         <div class="keras-model-banner">
-          <span id="keras-model-badge" class="keras-status-badge standby">🧠 YOLOv8n + EfficientNetB0: MEMUAT...</span>
+          <span id="keras-model-badge" class="keras-status-badge standby">Menyiapkan pemindai...</span>
           <span id="keras-model-detail" style="color: var(--text-secondary); font-weight: 600;">
-            Menghubungkan ke AI server GPU...
+            Mohon tunggu sebentar...
           </span>
         </div>
 
@@ -200,7 +196,7 @@
           <video id="scanner-video" class="scanner-video" autoplay playsinline muted></video>
           <canvas id="scanner-canvas" class="scanner-canvas"></canvas>
           <div class="laser-scan-line"></div>
-          <div class="hud-telemetry" id="scanner-hud-telemetry">YOLOv8n + EfficientNetB0 • MEDIAPIPE GUARD</div>
+          <div class="hud-telemetry" id="scanner-hud-telemetry">Pindai Satwa</div>
           <button id="btn-scanner-fs-overlay" class="viewport-fs-btn" type="button" title="Layar Penuh">⛶</button>
           <div class="hud-reticle-center"></div>
           <div id="detection-status-pill" class="detection-status-pill">
@@ -227,19 +223,19 @@
           </button>
 
           <button id="btn-upload-photo" class="btn-secondary" type="button">
-            📁 Upload Foto
+            📁 Unggah Foto
           </button>
 
           <button id="btn-scanner-fullscreen" class="btn-secondary" type="button">
-            ⛶ Fullscreen
+            ⛶ Layar Penuh
           </button>
           <input type="file" id="file-upload-input" accept="image/*" style="display: none;">
         </div>
 
         <!-- Quick Test Animal Shelf -->
         <div class="sample-animals-shelf">
-          <div class="shelf-title">Klik satwa berikut untuk simulasi pengujian instan:</div>
-          <div class="sample-cards-grid" id="sample-pills-container">
+          <div class="shelf-title">Delapan satwa yang dapat kamu temukan:</div>
+          <div class="sample-cards-grid">
             <div class="sample-card-pill" data-animal="rusa_tutul">
               <span class="sample-card-icon">🦌</span>
               <span class="sample-card-name">Rusa Tutul</span>
@@ -315,7 +311,7 @@
         </div>
 
         <button id="btn-view-3d" class="btn-primary btn-large" style="width: 100%;" type="button">
-          Melihat 3D Hewan Companion 🦚
+          Jelajahi Satwa 3D 🦚
         </button>
       </div>
     </div>
@@ -326,15 +322,15 @@
     <section id="page-ar" class="page-view page-hidden">
       <div class="glass-panel animate-fade-in">
         <div class="page-header-block">
-          <h2 class="page-title" id="ar-species-title">3D Animal Companion</h2>
-          <p class="page-subtitle">Model 3D satwa hidup menemanimu di samping wajah secara interaktif via Web AR.</p>
+          <h2 class="page-title" id="ar-species-title">Teman Satwa 3D</h2>
+          <p class="page-subtitle">Berinteraksi dengan teman satwa 3D di sampingmu.</p>
         </div>
 
         <div id="ar-container" class="ar-stage-container">
           <video id="ar-video" class="ar-video" autoplay playsinline muted></video>
           <canvas id="ar-canvas" class="ar-canvas"></canvas>
           <div class="ar-status-badge">
-            <span>✨ 3D COMPANION AKTIF</span>
+            <span>✨ TEMAN SATWA 3D</span>
             <span id="ar-scale-badge" class="ar-scale-pill">1.5x</span>
           </div>
           <button id="btn-ar-fs-overlay" class="viewport-fs-btn" type="button" title="Layar Penuh">⛶</button>

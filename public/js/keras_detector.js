@@ -30,8 +30,8 @@ export class KerasDetector {
     this.lastInferenceAt = 0;
     this.inferenceInFlight = false;
     this.predictionBuffer = [];
-    this.bufferSize = 5;
-    this.minConsensus = 4;
+    this.bufferSize = 3;
+    this.minConsensus = 2;
     this.lastTargetCenter = null;
 
     this.confidenceThreshold = 0.8;
@@ -49,9 +49,9 @@ export class KerasDetector {
     // MediaPipe Face Guard
     this.faceLandmarker = null;
     this.lastVideoTime = -1;
-    this.guardPromise = this.initFaceLandmarker();
+    this.guardPromise = null;
 
-    this.initPromise = this.initModels();
+    this.initPromise = null;
 
     // Tap/Click on canvas only works when a stable or locked detection exists; never forces unstable guess
     if (this.overlayCanvas) {
@@ -111,12 +111,12 @@ export class KerasDetector {
       const data = await res.json();
       if (!res.ok || !data.ready) throw new Error('AI server offline');
       this.modelState = 'ready';
-      this.onModelStatusChange({mode:'ready',label:'AI SERVER: ONLINE',detail:'YOLOv8n + EfficientNetB0 pada GPU server'});
+      this.onModelStatusChange({mode:'ready',label:'Pemindai siap',detail:'Arahkan kamera ke satwa'});
       return true;
     } catch {
       this.modelState = 'error';
-      this.modelError = 'AI server offline. Mencoba kembali...';
-      this.onModelStatusChange({mode:'standby',label:'AI SERVER: OFFLINE',detail:this.modelError});
+      this.modelError = 'Pemindai belum tersedia. Mencoba kembali...';
+      this.onModelStatusChange({mode:'standby',label:'Pemindai tidak tersedia',detail:this.modelError});
       return false;
     }
   }
@@ -133,12 +133,12 @@ export class KerasDetector {
   async predict(source) {
     const {width,height} = this.getSourceDimensions(source);
     if (!width || !height) throw new Error('Gambar belum siap');
-    const canvas = document.createElement('canvas');
-    const scale = Math.min(1, 960 / Math.max(width,height));
+    const canvas = this.encodeCanvas ||= document.createElement('canvas');
+    const scale = Math.min(1, (source === this.videoElement ? 640 : 960) / Math.max(width,height));
     canvas.width = Math.max(1,Math.round(width*scale));
     canvas.height = Math.max(1,Math.round(height*scale));
     canvas.getContext('2d').drawImage(source,0,0,canvas.width,canvas.height);
-    const res = await fetch('/api/scanner/predict', {method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({imageBase64:canvas.toDataURL('image/jpeg',0.82)}),signal:AbortSignal.timeout(20000)});
+    const res = await fetch('/api/scanner/predict', {method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({imageBase64:canvas.toDataURL('image/jpeg',0.75)}),signal:AbortSignal.timeout(20000)});
     if (!res.ok) { const e = new Error('AI request gagal'); e.status=res.status; throw e; }
     const d = await res.json();
     const b = d.bbox;
@@ -151,7 +151,7 @@ export class KerasDetector {
     this.resetSmoothingBuffer(); this.currentDetection=null;
     this.nextRequestAt=performance.now()+2000;
     if(e.status===401) { this.stopCamera(); window.dispatchEvent(new Event('animora-session-expired')); }
-    this.handleDetectionResult({modelError:e.status===429?'AI sedang sibuk. Mencoba kembali...':e.status===401?'Sesi berakhir. Silakan login.':'AI atau koneksi tidak tersedia. Mencoba kembali...'});
+    this.handleDetectionResult({modelError:e.status===429?'Pemindai sedang sibuk. Mencoba kembali...':e.status===401?'Sesi berakhir. Silakan login.':'Koneksi terganggu. Mencoba kembali...'});
   }
 
 
@@ -184,13 +184,15 @@ export class KerasDetector {
     const generation = this.generation;
     this.hasHardwareZoom=false; this.minZoom=1; this.maxZoom=3;
     this.initPromise=this.initModels();
+    if (!this.guardPromise) this.guardPromise=this.initFaceLandmarker();
 
     try {
       const constraints = {
         video: {
           facingMode: { ideal: this.facingMode },
-          width: { ideal: 1280 },
-          height: { ideal: 720 }
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+          frameRate: { ideal: 24, max: 30 }
         },
         audio: false
       };
@@ -265,23 +267,40 @@ export class KerasDetector {
     const status = message => this.handleDetectionResult({uploadStatus: message});
     let url, ownsInference = false;
     try {
-      status('Menyiapkan foto, menunggu inferensi kamera selesai...');
+      status('Menyiapkan foto...');
       const deadline = performance.now() + 22000;
       while (this.inferenceInFlight) {
         if (!active()) return null;
-        if (performance.now() > deadline) throw new Error('Inferensi kamera belum selesai. Coba lagi.');
+        if (performance.now() > deadline) throw new Error('Pemindaian belum selesai. Coba lagi.');
         await new Promise(resolve => setTimeout(resolve, 50));
       }
       if (!active()) return null;
       this.inferenceInFlight = ownsInference = true;
-      if (!['image/jpeg','image/png','image/webp'].includes(file.type)) throw new Error('Gunakan foto JPG, PNG, atau WebP.');
+      if (file.size > 25 * 1024 * 1024) throw new Error('Foto terlalu besar. Maksimal 25 MB.');
       url = URL.createObjectURL(file);
-      const img = new Image();
-      img.src = url;
-      await img.decode();
-      if (!await this.guardPromise || !this.guardReady) throw new Error('Human guard tidak tersedia. Muat ulang halaman.');
+      let decoded;
+      try {
+        decoded = await new Promise((resolve,reject) => {
+          const image = new Image();
+          image.onload = () => resolve(image);
+          image.onerror = reject;
+          image.src = url;
+        });
+      } catch {
+        try { decoded = await createImageBitmap(file); }
+        catch { throw new Error('Format foto tidak dapat dibaca. Simpan ulang sebagai JPG atau PNG.'); }
+      }
+      const img = document.createElement('canvas');
+      const {width,height} = this.getSourceDimensions(decoded);
+      const scale = Math.min(1,960/Math.max(width,height));
+      img.width = Math.max(1,Math.round(width*scale));
+      img.height = Math.max(1,Math.round(height*scale));
+      try { img.getContext('2d').drawImage(decoded,0,0,img.width,img.height); }
+      finally { decoded.close?.(); }
+      if (!this.guardPromise) this.guardPromise=this.initFaceLandmarker();
+      if (!await this.guardPromise || !this.guardReady) throw new Error('Pemindai belum siap. Muat ulang halaman.');
       if (!active()) return null;
-      status('Memeriksa foto dengan MediaPipe...');
+      status('Memeriksa foto...');
       let human;
       try {
         await this.faceLandmarker.setOptions({runningMode:'IMAGE'});
@@ -294,11 +313,11 @@ export class KerasDetector {
       }
       if (!active()) return null;
       if (human) { status('Wajah manusia terdeteksi. Gunakan foto hewan.'); return null; }
-      status('Mengirim foto ke AI server...');
+      status('Mengenali satwa...');
       const d = await this.predict(img);
       if (!active()) return null;
       if (!d.key) {
-        status(d.bbox ? `Confidence ${Math.round((d.confidence || 0)*100)}%. Minimal 80%. Coba foto lain.` : 'Tidak ada hewan terdeteksi pada foto.');
+        status(d.bbox ? 'Satwa belum dapat dikenali. Coba foto yang lebih jelas.' : 'Tidak ada hewan terdeteksi pada foto.');
         return null;
       }
       this.isLocked = true;
@@ -309,7 +328,7 @@ export class KerasDetector {
     } catch (e) {
       if (active()) {
         if (e.status === 401) this.reportError(e);
-        else status(e.status === 429 ? 'AI sedang sibuk. Coba upload kembali.' : e.status ? `Upload gagal (HTTP ${e.status}). Coba lagi.` : `Upload gagal: ${e.message}`);
+        else { console.warn('Upload failed',e); status(e.status === 429 ? 'Pemindai sedang sibuk. Coba lagi.' : e.status ? 'Foto gagal diproses. Coba lagi.' : 'Foto tidak dapat diproses. Coba simpan ulang sebagai JPG atau PNG.'); }
       }
       return null;
     } finally {
@@ -321,7 +340,7 @@ export class KerasDetector {
     }
   }
 
-  simulateScanAnimal() { this.handleDetectionResult({modelError:'Gunakan kamera atau unggah foto untuk deteksi AI.'}); }
+  simulateScanAnimal() { this.handleDetectionResult({modelError:'Gunakan kamera atau unggah foto satwa.'}); }
 
 
   /**
@@ -340,12 +359,14 @@ export class KerasDetector {
     if(!this.isScanning)return;
     this.animFrameId=requestAnimationFrame(()=>this.scanLoop());
     if(this.uploading || this.videoElement.readyState<2)return;
-    if(this.isLocked){this.drawDetectionBox(this.currentDetection);return;}
-    if(!this.guardReady){this.handleDetectionResult({modelError:'Human guard belum siap atau gagal dimuat.'});return;}
+    if(this.isLocked)return;
+    if(!this.guardReady){this.handleDetectionResult({modelError:'Pemindai sedang disiapkan atau tidak tersedia.'});return;}
+    const now=performance.now();
+    if(now-(this.lastGuardAt ?? -Infinity)<100)return;
+    this.lastGuardAt=now;
     const human=this.detectHumanWithMediaPipe();
     if(human){this.generation++;this.resetSmoothingBuffer();this.currentDetection=human;this.handleDetectionResult(human);this.drawDetectionBox(human);return;}
     if(this.currentDetection?.isHuman)this.currentDetection=null;
-    const now=performance.now();
     if(!this.inferenceInFlight && now>=this.nextRequestAt && now-this.lastInferenceAt>=400){
       this.inferenceInFlight=true;this.lastInferenceAt=now;
       this.runSinglePipelineInference().finally(()=>{this.inferenceInFlight=false;});
@@ -358,16 +379,18 @@ export class KerasDetector {
     try{
       const d=await this.predict(this.videoElement);
       if(generation!==this.generation || !this.isScanning || this.isLocked)return;
-      if(this.modelState!=='ready'){this.modelState='ready';this.onModelStatusChange({mode:'ready',label:'AI SERVER: ONLINE',detail:'Inferensi GPU server aktif'});}
+      if(this.modelState!=='ready'){this.modelState='ready';this.onModelStatusChange({mode:'ready',label:'Pemindai siap',detail:'Siap mengenali satwa'});}
       if(!d.bbox){this.resetSmoothingBuffer();this.currentDetection=null;this.handleDetectionResult({noObject:true});return;}
       const cx=d.bbox.x+d.bbox.width/2,cy=d.bbox.y+d.bbox.height/2;
       if(this.lastTargetCenter && Math.hypot(cx-this.lastTargetCenter.cx,cy-this.lastTargetCenter.cy)>0.25)this.resetSmoothingBuffer();
       this.lastTargetCenter={cx,cy};
-      this.predictionBuffer.push(d.key?d:null);if(this.predictionBuffer.length>5)this.predictionBuffer.shift();
+      this.predictionBuffer.push(d.key?d:null);if(this.predictionBuffer.length>this.bufferSize)this.predictionBuffer.shift();
       const counts=new Map();for(const v of this.predictionBuffer)if(v)counts.set(v.key,(counts.get(v.key)||0)+1);
       const count=d.key?(counts.get(d.key)||0):0;
-      if(count>=4){const matches=this.predictionBuffer.filter(v=>v?.key===d.key);this.currentDetection={...d,confidence:matches.reduce((a,v)=>a+v.confidence,0)/matches.length,lockProgress:1};this.isLocked=true;this.activeAnimalKey=d.key;this.handleDetectionResult(this.currentDetection);}
-      else{this.currentDetection={...d,key:null,unstable:true,lockProgress:count/4};this.handleDetectionResult({scanning:true,validCount:count});}
+      if(count>=this.minConsensus){
+        if (!this.guardReady || this.videoElement.readyState<2 || this.detectHumanWithMediaPipe()) {this.resetSmoothingBuffer();return;}
+        const matches=this.predictionBuffer.filter(v=>v?.key===d.key);this.currentDetection={...d,confidence:matches.reduce((a,v)=>a+v.confidence,0)/matches.length,lockProgress:1};this.isLocked=true;this.activeAnimalKey=d.key;this.drawDetectionBox(this.currentDetection);this.handleDetectionResult(this.currentDetection);}
+      else{this.currentDetection={...d,key:null,unstable:true,lockProgress:count/this.minConsensus};this.handleDetectionResult({scanning:true,validCount:count});}
     }catch(e){if(generation===this.generation)this.reportError(e);}
   }
 
@@ -398,7 +421,7 @@ export class KerasDetector {
 
           return this.lastHuman = {
             key: 'person',
-            name: 'Manusia (Person)',
+            name: 'Manusia',
             isHuman: true,
             confidence: 0.99,
             bbox: {
@@ -412,7 +435,7 @@ export class KerasDetector {
         }
       } catch {
         this.guardReady=false;
-        return {isHuman:true,name:"Human guard error",confidence:0};
+        return {isHuman:true,name:"Pemindai tidak tersedia",confidence:0};
       }
     }
     return null;
@@ -424,8 +447,10 @@ export class KerasDetector {
   drawDetectionBox(detection) {
     if (!this.ctx || !this.overlayCanvas) return;
 
-    const w = this.overlayCanvas.width = this.overlayCanvas.clientWidth;
-    const h = this.overlayCanvas.height = this.overlayCanvas.clientHeight;
+    const w = this.overlayCanvas.clientWidth;
+    const h = this.overlayCanvas.clientHeight;
+    if(this.overlayCanvas.width!==w)this.overlayCanvas.width=w;
+    if(this.overlayCanvas.height!==h)this.overlayCanvas.height=h;
     this.ctx.clearRect(0, 0, w, h);
 
     if (!detection || !detection.bbox) return;
@@ -510,11 +535,11 @@ export class KerasDetector {
 
     let label;
     if (isHuman) {
-      label = `👤 ${detection.name} (${Math.round(detection.confidence * 100)}%)`;
+      label = `👤 ${detection.name}`;
     } else if (isUnstable) {
-      label = `🎯 YOLOv8n Animal (${Math.round((detection.yoloConfidence || detection.confidence) * 100)}%) • Stabilisasi...`;
+      label = 'Mengenali satwa...';
     } else {
-      label = `🐾 ${detection.name} (${Math.round(detection.confidence * 100)}%)`;
+      label = `🐾 ${detection.name}`;
     }
 
     this.ctx.font = 'bold 12px "Plus Jakarta Sans", sans-serif';

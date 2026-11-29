@@ -92,10 +92,10 @@ export class ARCompanionManager {
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvasElement,
       alpha: true,
-      antialias: true
+      antialias: false
     });
     this.renderer.setSize(width, height);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     // Soft Studio Lighting
@@ -283,8 +283,9 @@ export class ARCompanionManager {
       this.stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: 'user',
-          width: { ideal: 1280 },
-          height: { ideal: 720 }
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+          frameRate: { ideal: 24, max: 30 }
         },
         audio: false
       });
@@ -326,10 +327,11 @@ export class ARCompanionManager {
     this.animFrameId = requestAnimationFrame(() => this.renderLoop());
 
     const delta = this.clock.getDelta();
-    const elapsedTime = this.clock.getElapsedTime();
+    const elapsedTime = this.clock.elapsedTime;
 
     if (this.videoElement && this.videoElement.readyState >= 2) {
-      this.detectFace();
+      const now = performance.now();
+      if(now-(this.lastFaceAt ?? -Infinity)>=100){this.lastFaceAt=now;this.detectFace();}
     } else {
       this.updateFallbackFace();
     }

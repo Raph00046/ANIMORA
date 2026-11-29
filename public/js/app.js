@@ -61,30 +61,9 @@ class App {
   }
 
   runLoadingSequence() {
-    const phases = [
-      { pct: 25, text: 'Menyiapkan ruang Web AR...', delay: 220 },
-      { pct: 60, text: 'Memeriksa koneksi AI server...', delay: 780 },
-      { pct: 88, text: 'Menyiapkan autentikasi & database...', delay: 1400 },
-      { pct: 100, text: 'Siap! Membuka ANIMORA...', delay: 1950 }
-    ];
-
-    phases.forEach((p) => {
-      setTimeout(() => {
-        if (this.loadingProgressBar) {
-          this.loadingProgressBar.style.width = `${p.pct}%`;
-        }
-        if (this.loadingStatusText) {
-          this.loadingStatusText.textContent = p.text;
-        }
-        if (this.loadingPercent) {
-          this.loadingPercent.textContent = `${p.pct}%`;
-        }
-      }, p.delay);
-    });
-
-    setTimeout(() => {
-      this.showPage(this.initialUser ? 'instructions' : 'auth');
-    }, 2300);
+    if (this.loadingProgressBar) this.loadingProgressBar.style.width = '100%';
+    if (this.loadingPercent) this.loadingPercent.textContent = '100%';
+    this.showPage(this.initialUser ? 'instructions' : 'auth', this.initialUser);
   }
 
   bindDomElements() {
@@ -220,7 +199,7 @@ class App {
       this.kerasModelDetail.textContent = status.detail || '';
     }
     if (this.scannerHudTelemetry) {
-      this.scannerHudTelemetry.textContent = `${status.label} • MEDIAPIPE GUARD`;
+      this.scannerHudTelemetry.textContent = `${status.label}`;
     }
   }
 
@@ -230,7 +209,7 @@ class App {
       this.navLogoHome.addEventListener('click', async () => {
         sounds.playClick();
         const user = await getCurrentUser();
-        this.showPage(user ? 'instructions' : 'auth');
+        this.showPage(user ? 'instructions' : 'auth', user);
       });
     }
 
@@ -311,7 +290,7 @@ class App {
 
     const syncScannerFsLabels = (active) => {
       if (this.btnScannerFullscreen) {
-        this.btnScannerFullscreen.textContent = active ? '✕ Keluar Fullscreen' : '⛶ Fullscreen';
+        this.btnScannerFullscreen.textContent = active ? '✕ Keluar Layar Penuh' : '⛶ Layar Penuh';
       }
       if (this.btnScannerFsOverlay) {
         this.btnScannerFsOverlay.textContent = active ? '✕' : '⛶';
@@ -470,9 +449,7 @@ class App {
 
     if (detection.isHuman) {
       if (this.detectionStatusPill) {
-        this.detectionStatusPill.innerHTML = `👤 <strong>Manusia (Person)</strong> Terdeteksi (${Math.round(
-          detection.confidence * 100
-        )}%) — Arahkan ke hewan!`;
+        this.detectionStatusPill.innerHTML = `👤 <strong>Manusia</strong> Terdeteksi — Arahkan ke hewan!`;
         this.detectionStatusPill.style.borderColor = '#b45309';
         this.detectionStatusPill.style.color = '#78350f';
       }
@@ -481,9 +458,7 @@ class App {
 
     if (detection.lowConfidence) {
       if (this.detectionStatusPill) {
-        this.detectionStatusPill.innerHTML = `⚠️ <strong>Keyakinan rendah (${Math.round(
-          (detection.confidence || 0) * 100
-        )}%)</strong> — Minimal 80% untuk mengunci hasil. Coba foto yang lebih jelas!`;
+        this.detectionStatusPill.innerHTML = 'Satwa belum dapat dikenali. Coba foto yang lebih jelas!';
         this.detectionStatusPill.style.borderColor = '#b45309';
         this.detectionStatusPill.style.color = '#78350f';
       }
@@ -493,7 +468,7 @@ class App {
     if (detection.searching || detection.noObject) {
       if (this.detectionStatusPill) {
         if (detection.loadingModel) {
-          this.detectionStatusPill.innerHTML = `⏳ Memuat model YOLOv8n & EfficientNetB0...`;
+          this.detectionStatusPill.innerHTML = `⏳ Menyiapkan pemindai...`;
           this.detectionStatusPill.style.borderColor = '#416644';
           this.detectionStatusPill.style.color = '#2C482E';
         } else {
@@ -507,7 +482,7 @@ class App {
 
     if (detection.scanning) {
       if (this.detectionStatusPill) {
-        this.detectionStatusPill.innerHTML = `🎯 YOLOv8n mendeteksi objek → <strong>EfficientNetB0 menganalisis...</strong> (${detection.validCount || 0}/4 konsisten, tahan posisi!)`;
+        this.detectionStatusPill.innerHTML = 'Mengenali satwa... Tahan posisi kamera.';
         this.detectionStatusPill.style.borderColor = '#416644';
         this.detectionStatusPill.style.color = '#2C482E';
       }
@@ -520,9 +495,7 @@ class App {
     if (!animal) return;
 
     if (this.detectionStatusPill) {
-      this.detectionStatusPill.innerHTML = `✨ <strong>${animal.name}</strong> Terdeteksi (${Math.round(
-        detection.confidence * 100
-      )}%)`;
+      this.detectionStatusPill.innerHTML = `✨ <strong>${animal.name}</strong> Terdeteksi`;
       this.detectionStatusPill.style.borderColor = '#416644';
       this.detectionStatusPill.style.color = '#1E3120';
       this.detectionStatusPill.classList.add('highlight-pulse');
@@ -544,12 +517,13 @@ class App {
     sounds.playSuccess();
     const user = await getCurrentUser();
     this.updateNavbarUser(user);
-    this.showPage('leaderboard');
+    this.showPage('leaderboard', user);
   }
 
-  async showPage(pageName) {
-    if (!['welcome','auth'].includes(pageName) && !await getCurrentUser()) {pageName='auth';this.updateNavbarUser(null);}
+  async showPage(pageName, verifiedUser = undefined) {
+    if (!['welcome','auth'].includes(pageName) && !(verifiedUser === undefined ? await getCurrentUser() : verifiedUser)) {pageName='auth';this.updateNavbarUser(null);}
     this.currentPage = pageName;
+    this.particleBg?.setPaused(['scanner','ar'].includes(pageName));
     if (pageName === 'auth') this.animalFactCard?.classList.add('hidden');
 
     // Hide header during splash loading screen, show on all other pages
@@ -586,7 +560,7 @@ class App {
     } else if (pageName === 'ar') {
       if (this.arSpeciesTitle) {
         const animal = ANIMALS[this.activeAnimalKey] || {};
-        this.arSpeciesTitle.textContent = `3D Companion: ${animal.name || 'Satwa'}`;
+        this.arSpeciesTitle.textContent = `Jelajahi Satwa: ${animal.name || 'Satwa'}`;
       }
       await this.arManager.init();
       await this.arManager.start(this.activeAnimalKey);
