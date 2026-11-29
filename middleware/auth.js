@@ -127,7 +127,7 @@ export async function requireAuth(req, res, next) {
 
         const { data: session, error } = await supabase
             .from('auth_sessions')
-            .select('id, user_id, expires_at')
+            .select('id, user_id, expires_at, profile:users!inner(role,auth_provider,nesamate_visitor_id)')
             .eq('token_hash', tokenHash)
             .is('revoked_at', null)
             .gt('expires_at', new Date().toISOString())
@@ -146,7 +146,8 @@ export async function requireAuth(req, res, next) {
         req.auth = {
             sessionId: session.id,
             userId: session.user_id,
-            expiresAt: session.expires_at
+            expiresAt: session.expires_at,
+            profile: session.profile
         };
 
         next();

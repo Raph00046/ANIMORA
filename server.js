@@ -79,8 +79,8 @@ app.post('/api/auth/test', express.urlencoded({extended:false,limit:'2kb'}), asy
 function requireAuth(req,res,next) {
   return validateSession(req,res,async () => {
     try {
-      const {data,error} = await supabase.from('users').select('role,auth_provider,nesamate_visitor_id').eq('id',req.auth.userId).single();
-      if (error) throw error;
+      const data = req.auth.profile;
+      if (!data || Array.isArray(data)) throw new Error('Missing session profile');
       if (req.auth.userId === TEST_USER_ID || data.auth_provider === 'test') {
         if (testEnabled() && req.auth.userId === TEST_USER_ID && data.role === 'user' && data.auth_provider === 'test' && data.nesamate_visitor_id == null) return next();
         return res.status(401).json({error:'Sesi testing dinonaktifkan'});
@@ -640,6 +640,7 @@ async function handleFastAPIPredict(req, res) {
   const boundary = 'animora-' + crypto.randomBytes(16).toString('hex');
   const body = Buffer.concat([Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="frame.${mime}"\r\nContent-Type: image/${mime}\r\n\r\n`), bytes, Buffer.from(`\r\n--${boundary}--\r\n`)]);
   try {
+    const upstreamStart = performance.now();
     const upstream = await aiFetch('/predict', {method:'POST', body, headers:{'Content-Type':`multipart/form-data; boundary=${boundary}`, 'Content-Length':String(body.length)}});
     if (upstream.status === 429) { res.setHeader('Retry-After','1'); return res.status(429).json({error:'AI sedang sibuk.'}); }
     if ([400,413,415,422].includes(upstream.status)) return res.status(upstream.status).json({error:'Gambar ditolak oleh AI.'});
@@ -647,13 +648,21 @@ async function handleFastAPIPredict(req, res) {
     const data = await upstream.json();
     if (data.status !== 'success' || typeof data.detected !== 'boolean' || typeof data.accepted !== 'boolean') return res.status(502).json({error:'Respons AI tidak valid.'});
     const accepted = data.detected && data.accepted && Object.hasOwn(CLASS_MAP,data.label) && Number.isFinite(data.confidence) && data.confidence >= 0.8 && data.confidence <= 1;
-    return res.json({...data, available:true, accepted, label:accepted ? data.label : 'unknown', animalKey:accepted ? CLASS_MAP[data.label] : null});
+    const timing = {auth_ms:Math.round(req.scanTiming.auth),rate_ms:Math.round(req.scanTiming.rate),upstream_ms:Math.round(performance.now()-upstreamStart),proxy_ms:Math.round(performance.now()-req.scanTiming.start)};
+    console.info('[SCAN_TIMING]', JSON.stringify({...timing,gpu_pipeline_ms:data.total_ms,accepted}));
+    return res.json({...data, timing, available:true, accepted, label:accepted ? data.label : 'unknown', animalKey:accepted ? CLASS_MAP[data.label] : null});
   } catch (error) {
     const timeout = error.name === 'TimeoutError' || error.name === 'AbortError';
     return res.status(timeout ? 504 : 503).json({error:timeout ? 'AI timeout.' : 'Layanan AI tidak tersedia.'});
   }
 }
-app.post(['/api/scanner/predict', '/api/keras/predict'], requireAuth, limitAI, handleFastAPIPredict);
+app.post(['/api/scanner/predict', '/api/keras/predict'],
+  (req,res,next)=>{req.scanTiming={start:performance.now()};next();},
+  requireAuth,
+  (req,res,next)=>{req.scanTiming.auth=performance.now()-req.scanTiming.start;next();},
+  limitAI,
+  (req,res,next)=>{req.scanTiming.rate=performance.now()-req.scanTiming.start-req.scanTiming.auth;next();},
+  handleFastAPIPredict);
 
 // API: Get animal educational profile
 app.get('/api/animals/:key', (req, res) => {

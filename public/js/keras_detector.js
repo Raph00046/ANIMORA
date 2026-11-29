@@ -138,9 +138,11 @@ export class KerasDetector {
     canvas.width = Math.max(1,Math.round(width*scale));
     canvas.height = Math.max(1,Math.round(height*scale));
     canvas.getContext('2d').drawImage(source,0,0,canvas.width,canvas.height);
+    const requestStart=performance.now();
     const res = await fetch('/api/scanner/predict', {method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({imageBase64:canvas.toDataURL('image/jpeg',0.75)}),signal:AbortSignal.timeout(20000)});
     if (!res.ok) { const e = new Error('AI request gagal'); e.status=res.status; throw e; }
     const d = await res.json();
+    console.info('[SCAN_TIMING]', {roundtrip_ms:Math.round(performance.now()-requestStart),...d.timing,gpu_pipeline_ms:d.total_ms,accepted:d.accepted});
     const b = d.bbox;
     const bbox = b && d.image_width>0 && d.image_height>0 ? {x:b.x1/d.image_width,y:b.y1/d.image_height,width:(b.x2-b.x1)/d.image_width,height:(b.y2-b.y1)/d.image_height} : null;
     const key = d.accepted && d.confidence>=0.8 && ANIMALS[d.animalKey] ? d.animalKey : null;
@@ -265,7 +267,7 @@ export class KerasDetector {
     const generation = this.generation;
     const active = () => generation === this.generation;
     const status = message => this.handleDetectionResult({uploadStatus: message});
-    let url, ownsInference = false;
+    let url, ownsInference = false, stage = 'wait';
     try {
       status('Menyiapkan foto...');
       const deadline = performance.now() + 22000;
@@ -277,7 +279,11 @@ export class KerasDetector {
       if (!active()) return null;
       this.inferenceInFlight = ownsInference = true;
       if (file.size > 25 * 1024 * 1024) throw new Error('Foto terlalu besar. Maksimal 25 MB.');
-      url = URL.createObjectURL(file);
+      stage = 'decode';
+      const signature = new Uint8Array(await file.slice(0,12).arrayBuffer());
+      const mime = signature[0]===255 && signature[1]===216 && signature[2]===255 ? 'image/jpeg' : signature[0]===137 && signature[1]===80 && signature[2]===78 && signature[3]===71 ? 'image/png' : file.type;
+      const photo = mime ? file.slice(0,file.size,mime) : file;
+      url = URL.createObjectURL(photo);
       let decoded;
       try {
         decoded = await new Promise((resolve,reject) => {
@@ -287,7 +293,7 @@ export class KerasDetector {
           image.src = url;
         });
       } catch {
-        try { decoded = await createImageBitmap(file); }
+        try { decoded = await createImageBitmap(photo); }
         catch { throw new Error('Format foto tidak dapat dibaca. Simpan ulang sebagai JPG atau PNG.'); }
       }
       const img = document.createElement('canvas');
@@ -297,22 +303,28 @@ export class KerasDetector {
       img.height = Math.max(1,Math.round(height*scale));
       try { img.getContext('2d').drawImage(decoded,0,0,img.width,img.height); }
       finally { decoded.close?.(); }
-      if (!this.guardPromise) this.guardPromise=this.initFaceLandmarker();
-      if (!await this.guardPromise || !this.guardReady) throw new Error('Pemindai belum siap. Muat ulang halaman.');
+      stage = 'guard';
       if (!active()) return null;
       status('Memeriksa foto...');
-      let human;
-      try {
-        await this.faceLandmarker.setOptions({runningMode:'IMAGE'});
-        human = this.faceLandmarker.detect(img).faceLandmarks?.length;
-      } finally {
-        try { await this.faceLandmarker.setOptions({runningMode:'VIDEO'}); }
-        catch (e) { this.guardReady = false; throw e; }
-        this.lastVideoTime = -1;
-        this.lastHuman = null;
+      // Separate CPU image detector avoids changing the live GPU video graph.
+      if (!this.imageGuardPromise) {
+        this.imageGuardPromise = (async () => {
+          const {FaceLandmarker,FilesetResolver} = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm');
+          const fileset = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+          return FaceLandmarker.createFromOptions(fileset, {
+            baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',delegate:'CPU'},
+            runningMode:'IMAGE',numFaces:2,outputFaceBlendshapes:false
+          });
+        })().catch(error=>{this.imageGuardPromise=null;throw error;});
       }
+      const imageGuard = await this.imageGuardPromise;
+      if (!active()) return null;
+      const result = imageGuard.detect(img);
+      if (!Array.isArray(result?.faceLandmarks)) throw new Error('Invalid face check result');
+      const human = result.faceLandmarks.length;
       if (!active()) return null;
       if (human) { status('Wajah manusia terdeteksi. Gunakan foto hewan.'); return null; }
+      stage = 'predict';
       status('Mengenali satwa...');
       const d = await this.predict(img);
       if (!active()) return null;
@@ -328,7 +340,7 @@ export class KerasDetector {
     } catch (e) {
       if (active()) {
         if (e.status === 401) this.reportError(e);
-        else { console.warn('Upload failed',e); status(e.status === 429 ? 'Pemindai sedang sibuk. Coba lagi.' : e.status ? 'Foto gagal diproses. Coba lagi.' : 'Foto tidak dapat diproses. Coba simpan ulang sebagai JPG atau PNG.'); }
+        else { console.warn('Upload failed',stage,e); status(e.status === 429 ? 'Pemindai sedang sibuk. Coba lagi.' : stage === 'decode' ? 'Foto tidak dapat dibaca. Coba simpan ulang sebagai JPG atau PNG.' : stage === 'guard' ? 'Pemeriksaan foto gagal. Coba lagi.' : stage === 'wait' ? e.message : 'Foto gagal dikirim atau diproses. Coba lagi.'); }
       }
       return null;
     } finally {
