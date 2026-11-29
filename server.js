@@ -49,7 +49,7 @@ function testPage(res, status = 200, message = '') {
     'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"});
   return res.status(status).type('html').send(`<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ANIMORA Testing</title><style>body{font:16px system-ui;background:#e2e3dd;color:#1e3120;display:grid;place-items:center;min-height:95vh;margin:0}main{background:#faf8ed;padding:28px;border-radius:20px;width:min(340px,80vw)}input,button{box-sizing:border-box;width:100%;padding:12px;margin-top:12px;border-radius:8px}button{background:#416644;color:white;border:0}a{color:#416644}</style><main><h1>ANIMORA Testing</h1><p>Akses khusus pengujian internal.</p><p role="alert">${message}</p><form method="post" action="/api/auth/test"><label for="password">Password testing</label><input id="password" name="password" type="password" required maxlength="64" autocomplete="current-password"><button>Masuk testing</button></form><p><a href="/">Kembali ke ANIMORA</a></p></main></html>`);
 }
-app.get('/test', (req,res) => testEnabled() ? testPage(res) : res.sendStatus(404));
+app.get('/api/auth/test', (req,res) => testEnabled() ? testPage(res) : res.sendStatus(404));
 app.post('/api/auth/test', express.urlencoded({extended:false,limit:'2kb'}), async (req,res) => {
   if (!testEnabled()) return res.sendStatus(404);
   const password = req.body?.password;
