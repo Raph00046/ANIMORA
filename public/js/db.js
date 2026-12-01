@@ -78,3 +78,54 @@ export async function addPoints(){throw new Error('Poin hanya dihitung oleh serv
 export async function getLeaderboard(){
  try{const res=await fetch('/api/users/all',{credentials:'same-origin',cache:'no-store'});if(!res.ok)return [];const data=await res.json();return (data.users||[]).map(u=>({name:u.name,avatar:u.avatar,age:'-',score:u.totalPoints||0,animalName:u.scannedAnimals?.at(-1)||'-',date:'-'}));}catch{return [];}
 }
+
+export async function fetchExplorationState() {
+  const res = await fetch('/api/exploration/state', {
+    credentials: 'same-origin',
+    cache: 'no-store',
+    signal: AbortSignal.timeout(10000)
+  });
+  if (res.status === 401) {
+    window.dispatchEvent(new Event('animora-session-expired'));
+    return null;
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Gagal memuat status eksplorasi.');
+  return data;
+}
+
+export async function recordAnimalScan(animalKey) {
+  const res = await fetch('/api/exploration/scan', {
+    method: 'POST',
+    credentials: 'same-origin',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ animalKey }),
+    signal: AbortSignal.timeout(10000)
+  });
+  if (res.status === 401) {
+    window.dispatchEvent(new Event('animora-session-expired'));
+    return null;
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Gagal mencatat pemindaian.');
+  return data;
+}
+
+export async function syncCompletedToNesaMate() {
+  const res = await fetch('/api/nesamate/sync-completed', {
+    method: 'POST',
+    credentials: 'same-origin',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+    signal: AbortSignal.timeout(12000)
+  });
+  if (res.status === 401) {
+    window.dispatchEvent(new Event('animora-session-expired'));
+    return null;
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Gagal menyinkronkan ke NesaMate.');
+  return data;
+}

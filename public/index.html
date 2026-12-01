@@ -70,7 +70,8 @@
           📊 Data Pemain
         </a>
         <span class="user-pill" id="nav-user-badge">👤 Tamu Penjelajah</span>
-        <span class="points-pill" id="nav-points-badge">⭐ 0 Poin</span>
+        <span class="timer-pill hidden" id="nav-timer-badge" title="Waktu eksplorasi 10 menit">⏱️ 10:00</span>
+        <span class="points-pill" id="nav-points-badge">⭐ 0 / 160 Poin</span>
         <button id="btn-nav-auth" class="btn-nav-auth" type="button">NesaMate</button>
         <button id="btn-logout" class="btn-logout hidden" type="button" title="Keluar dari akun">
           🚪 Keluar
@@ -197,6 +198,7 @@
           <canvas id="scanner-canvas" class="scanner-canvas"></canvas>
           <div class="laser-scan-line"></div>
           <div class="hud-telemetry" id="scanner-hud-telemetry">Pindai Satwa</div>
+          <div class="viewport-timer-pill hidden" id="scanner-fs-timer">⏱️ 10:00</div>
           <button id="btn-scanner-fs-overlay" class="viewport-fs-btn" type="button" title="Layar Penuh">⛶</button>
           <div class="hud-reticle-center"></div>
           <div id="detection-status-pill" class="detection-status-pill">
@@ -283,6 +285,10 @@
           <span id="fact-latin" class="dossier-latin">Axis axis</span>
         </div>
 
+        <div id="fact-already-completed-banner" class="already-found-banner hidden" role="status" aria-live="polite">
+          ✅ <strong>Hewan ini sudah ditemukan!</strong> Kuis satwa ini sudah diselesaikan sebelumnya, sehingga tidak dapat memberikan poin tambahan.
+        </div>
+
         <div class="dossier-grid">
           <div class="dossier-item">
             <div class="dossier-label">Klasifikasi Ilmiah</div>
@@ -333,6 +339,7 @@
             <span>✨ TEMAN SATWA 3D</span>
             <span id="ar-scale-badge" class="ar-scale-pill">1.5x</span>
           </div>
+          <div class="viewport-timer-pill hidden" id="ar-fs-timer">⏱️ 10:00</div>
           <button id="btn-ar-fs-overlay" class="viewport-fs-btn" type="button" title="Layar Penuh">⛶</button>
           <div class="ar-companion-tip">☝️ Geser hewan dengan 1 jari • 🤏 Cubit (pinch) untuk perbesar/perkecil</div>
         </div>
@@ -366,6 +373,87 @@
     <section id="page-leaderboard" class="page-view page-hidden">
       <div class="glass-panel animate-fade-in" id="leaderboard-container">
         <!-- Rendered dynamically by LeaderboardManager -->
+      </div>
+    </section>
+
+    <!-- =========================================================================
+         PAGE 7: WAKTU HABIS (TIMER 00:00)
+         ========================================================================= -->
+    <section id="page-timeout" class="page-view page-hidden">
+      <div class="glass-panel end-state-card animate-fade-in">
+        <div class="end-state-orb timeout">⏳</div>
+        <div class="welcome-pill-badge" style="margin-bottom: 12px;">
+          ⏱️ Waktu Eksplorasi Berakhir
+        </div>
+        <h2 class="page-title">Waktu Habis!</h2>
+        <p class="end-state-message">
+          Waktu Habis! Silakan kembali ke NesaMate untuk melanjutkan petualanganmu.
+        </p>
+
+        <div class="end-stats-grid">
+          <div class="end-stat-box">
+            <span class="end-stat-label">Satwa Ditemukan</span>
+            <strong class="end-stat-value" id="timeout-animals-count">0 / 8</strong>
+          </div>
+          <div class="end-stat-box">
+            <span class="end-stat-label">Total Poin Diperoleh</span>
+            <strong class="end-stat-value" id="timeout-points-total">0 / 160</strong>
+          </div>
+        </div>
+
+        <div id="timeout-animals-grid" class="end-animals-chips"></div>
+
+        <div class="end-state-actions">
+          <a id="btn-return-nesamate-timeout" class="btn-primary btn-large" href="https://nesamate.vercel.app/?screen=challenge">
+            🌿 Kembali ke NesaMate
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================================================================
+         PAGE 8: EKSPLORASI SELESAI (8/8 MISI SELESAI)
+         ========================================================================= -->
+    <section id="page-completed" class="page-view page-hidden">
+      <div class="glass-panel end-state-card animate-fade-in">
+        <div class="end-state-orb completed">🏆</div>
+        <div class="welcome-pill-badge" style="margin-bottom: 12px;">
+          ✨ Semua Misi Pos 5 Berhasil
+        </div>
+        <h2 class="page-title">Eksplorasi Selesai!</h2>
+        <p class="end-state-message">
+          Luar biasa! Kamu berhasil menemukan seluruh delapan jenis satwa dan menyelesaikan semua kuis edukasi.
+        </p>
+
+        <div class="end-stats-grid three-cols">
+          <div class="end-stat-box">
+            <span class="end-stat-label">Satwa Ditemukan</span>
+            <strong class="end-stat-value" id="completed-animals-count">8 / 8</strong>
+          </div>
+          <div class="end-stat-box">
+            <span class="end-stat-label">Total Poin</span>
+            <strong class="end-stat-value" id="completed-points-total">0 / 160</strong>
+          </div>
+          <div class="end-stat-box">
+            <span class="end-stat-label">Durasi Eksplorasi</span>
+            <strong class="end-stat-value" id="completed-duration">00:00</strong>
+          </div>
+        </div>
+
+        <div id="completed-animals-grid" class="end-animals-chips"></div>
+
+        <div id="nesamate-sync-box" class="nesamate-sync-banner pending" role="status" aria-live="polite">
+          <span id="nesamate-sync-text">🔄 Menyinkronkan hasil eksplorasi ke NesaMate...</span>
+          <button id="btn-retry-nesamate-sync" class="btn-secondary hidden" type="button">
+            🔄 Kirim Ulang ke NesaMate
+          </button>
+        </div>
+
+        <div class="end-state-actions">
+          <button id="btn-return-nesamate-completed" class="btn-primary btn-large" type="button" disabled>
+            🌿 Kembali ke NesaMate
+          </button>
+        </div>
       </div>
     </section>
   </div>

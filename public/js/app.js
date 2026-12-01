@@ -1,13 +1,16 @@
 /**
  * Main Application Orchestrator
- * Controls Welcome Screen, Auth (Login / Daftar / Google / Logout),
- * Keras Scanner, 3D AR Companion, Quiz, and Leaderboard.
+ * Controls Loading, NesaMate Auth, Exploration Timer (10 min server-authoritative),
+ * Keras Scanner, 3D AR Companion, Quiz, Leaderboard, Timeout & Completion screens.
  */
 
 import {
   getCurrentUser,
   loginWithNesaMate,
-  logoutUser
+  logoutUser,
+  fetchExplorationState,
+  recordAnimalScan,
+  syncCompletedToNesaMate
 } from './db.js';
 import { ANIMALS } from './animals_data.js';
 import { KerasDetector } from './keras_detector.js';
@@ -17,10 +20,40 @@ import { LeaderboardManager } from './leaderboard.js';
 import { ParticleBackground } from './particles.js';
 import { sounds } from './audio_fx.js';
 
+const DEFAULT_NESAMATE_RETURN_URL = 'https://nesamate.vercel.app/?screen=challenge';
+
+function formatMMSS(totalSeconds) {
+  const safe = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function formatReadableDuration(totalSeconds) {
+  const safe = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  if (mins === 0) return `${secs} detik`;
+  return `${mins}m ${String(secs).padStart(2, '0')}d`;
+}
+
 class App {
   constructor() {
     this.currentPage = 'welcome';
     this.activeAnimalKey = 'rusa_tutul';
+    this.activeAnimalAlreadyCompleted = false;
+
+    this.currentUser = null;
+    this.exploration = null;
+    this.nesamateSync = null;
+    this.nesamateReturnUrl = DEFAULT_NESAMATE_RETURN_URL;
+
+    this.countdownDeadlinePerfMs = null;
+    this.timerTickInterval = null;
+    this.timerSyncInterval = null;
+    this.expiringInFlight = false;
+    this.scanRecordingInFlight = false;
+    this.syncInFlight = false;
 
     // Subsystem Managers
     this.scannerDetector = null;
@@ -36,11 +69,49 @@ class App {
     this.bindDomElements();
     this.setupSubsystems();
     this.bindGlobalEvents();
+
     window.addEventListener('animora-session-expired', () => {
+      this.stopTimerLoop();
+      this.currentUser = null;
+      this.exploration = null;
       this.updateNavbarUser(null);
       this.showPage('auth');
       this.showAuthAlert('Sesi berakhir. Buka kembali Pos 5 melalui NesaMate.');
     });
+
+    window.addEventListener('animora-exploration-updated', (e) => {
+      const detail = e.detail || {};
+      if (detail.exploration) {
+        this.applyExplorationState(
+          detail.exploration,
+          detail.nesamateSync || this.nesamateSync,
+          detail.nesamateReturnUrl || this.nesamateReturnUrl
+        );
+      }
+      if (detail.missionCompleted) {
+        this.stopTimerLoop();
+      }
+    });
+
+    window.addEventListener('animora-exploration-ended', (e) => {
+      const detail = e.detail || {};
+      if (detail.exploration) {
+        this.applyExplorationState(
+          detail.exploration,
+          detail.nesamateSync || this.nesamateSync,
+          detail.nesamateReturnUrl || this.nesamateReturnUrl
+        );
+      }
+      const target = detail.code === 'EXPLORATION_COMPLETED' ? 'completed' : 'timeout';
+      this.showPage(target, this.currentUser);
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && this.currentUser && this.exploration?.status === 'active') {
+        this.syncExplorationWithServer();
+      }
+    });
+
     this.showPage('welcome');
     let user = null;
     const token = window.__animoraEntryToken;
@@ -56,14 +127,31 @@ class App {
       this.showAuthAlert(err.message || 'Gagal masuk melalui NesaMate.');
     }
     this.initialUser = user;
+    this.currentUser = user;
     this.updateNavbarUser(user);
+    if (user?.exploration) {
+      this.applyExplorationState(user.exploration, user.nesamateSync, user.nesamateReturnUrl);
+    }
     this.runLoadingSequence();
   }
 
   runLoadingSequence() {
     if (this.loadingProgressBar) this.loadingProgressBar.style.width = '100%';
     if (this.loadingPercent) this.loadingPercent.textContent = '100%';
-    this.showPage(this.initialUser ? 'instructions' : 'auth', this.initialUser);
+
+    if (!this.initialUser) {
+      this.showPage('auth');
+      return;
+    }
+
+    const status = this.exploration?.status;
+    if (status === 'expired') {
+      this.showPage('timeout', this.initialUser);
+    } else if (status === 'completed') {
+      this.showPage('completed', this.initialUser);
+    } else {
+      this.showPage('instructions', this.initialUser);
+    }
   }
 
   bindDomElements() {
@@ -76,12 +164,15 @@ class App {
       scanner: document.getElementById('page-scanner'),
       ar: document.getElementById('page-ar'),
       quiz: document.getElementById('page-quiz'),
-      leaderboard: document.getElementById('page-leaderboard')
+      leaderboard: document.getElementById('page-leaderboard'),
+      timeout: document.getElementById('page-timeout'),
+      completed: document.getElementById('page-completed')
     };
 
     // Navbar Elements
     this.navLogoHome = document.getElementById('nav-logo-home');
     this.navUserBadge = document.getElementById('nav-user-badge');
+    this.navTimerBadge = document.getElementById('nav-timer-badge');
     this.navPointsBadge = document.getElementById('nav-points-badge');
     this.btnNavAuth = document.getElementById('btn-nav-auth');
     this.btnLogout = document.getElementById('btn-logout');
@@ -108,6 +199,7 @@ class App {
     this.btnScanCapture = document.getElementById('btn-scan-capture');
     this.btnScannerFullscreen = document.getElementById('btn-scanner-fullscreen');
     this.btnScannerFsOverlay = document.getElementById('btn-scanner-fs-overlay');
+    this.scannerFsTimer = document.getElementById('scanner-fs-timer');
     this.fileUploadInput = document.getElementById('file-upload-input');
     this.btnUploadPhoto = document.getElementById('btn-upload-photo');
     this.zoomIndicator = document.getElementById('zoom-indicator');
@@ -120,6 +212,7 @@ class App {
     this.animalFactCard = document.getElementById('animal-fact-card');
     this.factTitle = document.getElementById('fact-title');
     this.factLatin = document.getElementById('fact-latin');
+    this.factAlreadyCompletedBanner = document.getElementById('fact-already-completed-banner');
     this.factClassification = document.getElementById('fact-classification');
     this.factHabitat = document.getElementById('fact-habitat');
     this.factDiet = document.getElementById('fact-diet');
@@ -134,6 +227,7 @@ class App {
     this.arCanvas = document.getElementById('ar-canvas');
     this.arContainer = document.getElementById('ar-container');
     this.arScaleBadge = document.getElementById('ar-scale-badge');
+    this.arFsTimer = document.getElementById('ar-fs-timer');
     this.btnArFsOverlay = document.getElementById('btn-ar-fs-overlay');
     this.btnToggleCompanionSide = document.getElementById('btn-toggle-companion-side');
     this.btnResetCompanion = document.getElementById('btn-reset-companion');
@@ -143,7 +237,21 @@ class App {
     // Containers
     this.quizContainer = document.getElementById('quiz-container');
     this.leaderboardContainer = document.getElementById('leaderboard-container');
-    this.samplePillsContainer = document.getElementById('sample-pills-container');
+
+    // Timeout & Completed End Screens
+    this.timeoutAnimalsCount = document.getElementById('timeout-animals-count');
+    this.timeoutPointsTotal = document.getElementById('timeout-points-total');
+    this.timeoutAnimalsGrid = document.getElementById('timeout-animals-grid');
+    this.btnReturnNesaMateTimeout = document.getElementById('btn-return-nesamate-timeout');
+
+    this.completedAnimalsCount = document.getElementById('completed-animals-count');
+    this.completedPointsTotal = document.getElementById('completed-points-total');
+    this.completedDuration = document.getElementById('completed-duration');
+    this.completedAnimalsGrid = document.getElementById('completed-animals-grid');
+    this.nesamateSyncBox = document.getElementById('nesamate-sync-box');
+    this.nesamateSyncText = document.getElementById('nesamate-sync-text');
+    this.btnRetryNesaMateSync = document.getElementById('btn-retry-nesamate-sync');
+    this.btnReturnNesaMateCompleted = document.getElementById('btn-return-nesamate-completed');
   }
 
   setupSubsystems() {
@@ -180,7 +288,13 @@ class App {
       containerElement: this.leaderboardContainer,
       onScanAgain: () => {
         sounds.playClick();
-        this.showPage('scanner');
+        if (this.exploration?.status === 'completed') {
+          this.showPage('completed', this.currentUser);
+        } else if (this.exploration?.status === 'expired') {
+          this.showPage('timeout', this.currentUser);
+        } else {
+          this.showPage('scanner');
+        }
       }
     });
   }
@@ -204,39 +318,56 @@ class App {
   }
 
   bindGlobalEvents() {
-    // Logo click -> Auth (or instructions if logged in)
     if (this.navLogoHome) {
       this.navLogoHome.addEventListener('click', async () => {
         sounds.playClick();
         const user = await getCurrentUser();
-        this.showPage(user ? 'instructions' : 'auth', user);
+        this.currentUser = user;
+        if (user?.exploration) {
+          this.applyExplorationState(user.exploration, user.nesamateSync, user.nesamateReturnUrl);
+        }
+        if (!user) {
+          this.showPage('auth');
+        } else if (this.exploration?.status === 'expired') {
+          this.showPage('timeout', user);
+        } else if (this.exploration?.status === 'completed') {
+          this.showPage('completed', user);
+        } else {
+          this.showPage('instructions', user);
+        }
       });
     }
 
-    // Navbar Auth / Logout
     if (this.btnNavAuth) {
       this.btnNavAuth.addEventListener('click', () => {
         sounds.playClick();
-          this.showPage('auth');
+        this.showPage('auth');
       });
     }
 
     if (this.btnLogout) {
       this.btnLogout.addEventListener('click', async () => {
         sounds.playClick();
-        try { await logoutUser(); } catch(e) { alert(e.message); return; }
+        try { await logoutUser(); } catch (e) { alert(e.message); return; }
+        this.stopTimerLoop();
+        this.currentUser = null;
+        this.exploration = null;
         this.updateNavbarUser(null);
-          this.showPage('auth');
+        this.showPage('auth');
       });
     }
 
-    // Instructions -> Scanner
     this.btnStartGame.addEventListener('click', () => {
       sounds.playClick();
-      this.showPage('scanner');
+      if (this.exploration?.status === 'expired') {
+        this.showPage('timeout', this.currentUser);
+      } else if (this.exploration?.status === 'completed') {
+        this.showPage('completed', this.currentUser);
+      } else {
+        this.showPage('scanner');
+      }
     });
 
-    // Scanner Zoom Controls
     this.btnZoomIn.addEventListener('click', () => {
       sounds.playClick();
       this.scannerDetector.zoomIn();
@@ -334,7 +465,7 @@ class App {
     this.fileUploadInput.addEventListener('change', async (e) => {
       if (e.target.files && e.target.files[0]) {
         const file = e.target.files[0];
-        e.target.value = "";
+        e.target.value = '';
         if (this.scannerDetector.uploading) return;
         this.btnUploadPhoto.disabled = true;
         this.btnToggleCamera.disabled = true;
@@ -346,18 +477,6 @@ class App {
         }
       }
     });
-
-    if (this.samplePillsContainer) {
-      this.samplePillsContainer.querySelectorAll('.sample-card-pill').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          sounds.playScanLock();
-          const key = btn.dataset.animal;
-          if (key && ANIMALS[key]) {
-            this.scannerDetector.simulateScanAnimal(key);
-          }
-        });
-      });
-    }
 
     this.btnCloseModal.addEventListener('click', () => {
       sounds.playClick();
@@ -382,7 +501,178 @@ class App {
 
     this.btnGoToQuiz.addEventListener('click', () => {
       sounds.playClick();
+      if (this.activeAnimalAlreadyCompleted) {
+        this.showPage('scanner');
+        return;
+      }
       this.showPage('quiz');
+    });
+
+    this.btnRetryNesaMateSync?.addEventListener('click', () => {
+      sounds.playClick();
+      this.retryCompletedNesaMateSync();
+    });
+
+    this.btnReturnNesaMateCompleted?.addEventListener('click', () => {
+      if (this.btnReturnNesaMateCompleted.disabled) return;
+      sounds.playClick();
+      window.location.href = this.nesamateReturnUrl || DEFAULT_NESAMATE_RETURN_URL;
+    });
+  }
+
+  applyExplorationState(exploration, nesamateSync = null, returnUrl = null) {
+    if (!exploration) return;
+    this.exploration = exploration;
+    if (nesamateSync) this.nesamateSync = nesamateSync;
+    if (returnUrl) this.nesamateReturnUrl = returnUrl;
+
+    if (this.currentUser) {
+      this.currentUser.totalPoints = exploration.totalPoints;
+      this.currentUser.scannedAnimals = exploration.completedAnimals || [];
+      this.updateNavbarUser(this.currentUser);
+    }
+
+    this.updateScannerCompletedCards();
+
+    if (exploration.status === 'not_started') {
+      this.stopTimerLoop();
+      this.updateTimerDisplays(600, 'not_started');
+    } else if (exploration.status === 'active') {
+      this.startTimerLoop(exploration.remainingSeconds);
+    } else if (exploration.status === 'expired') {
+      this.stopTimerLoop();
+      this.updateTimerDisplays(0, 'expired');
+    } else if (exploration.status === 'completed') {
+      this.stopTimerLoop();
+      this.updateTimerDisplays(0, 'completed');
+    }
+  }
+
+  updateScannerCompletedCards() {
+    const completed = new Set(this.exploration?.completedAnimals || []);
+    document.querySelectorAll('.sample-card-pill[data-animal]').forEach((card) => {
+      const key = card.dataset.animal;
+      card.classList.toggle('is-completed', completed.has(key));
+    });
+  }
+
+  startTimerLoop(initialRemainingSeconds) {
+    const remSec = Math.max(0, Number(initialRemainingSeconds) || 0);
+    this.countdownDeadlinePerfMs = performance.now() + remSec * 1000;
+    this.updateTimerDisplays(remSec, 'active');
+
+    if (!this.timerTickInterval) {
+      this.timerTickInterval = setInterval(() => {
+        if (this.countdownDeadlinePerfMs === null) return;
+        const leftMs = Math.max(0, this.countdownDeadlinePerfMs - performance.now());
+        const leftSec = Math.ceil(leftMs / 1000);
+        this.updateTimerDisplays(leftSec, 'active');
+        if (leftMs <= 0) {
+          this.handleTimerZero();
+        }
+      }, 250);
+    }
+
+    if (!this.timerSyncInterval) {
+      this.timerSyncInterval = setInterval(() => {
+        if (this.currentUser && this.exploration?.status === 'active') {
+          this.syncExplorationWithServer();
+        }
+      }, 20000);
+    }
+  }
+
+  stopTimerLoop() {
+    if (this.timerTickInterval) {
+      clearInterval(this.timerTickInterval);
+      this.timerTickInterval = null;
+    }
+    if (this.timerSyncInterval) {
+      clearInterval(this.timerSyncInterval);
+      this.timerSyncInterval = null;
+    }
+    this.countdownDeadlinePerfMs = null;
+  }
+
+  async syncExplorationWithServer() {
+    try {
+      const bundle = await fetchExplorationState();
+      if (!bundle?.exploration) return;
+      this.applyExplorationState(bundle.exploration, bundle.nesamateSync, bundle.nesamateReturnUrl);
+      if (bundle.exploration.status === 'expired' && this.currentPage !== 'timeout') {
+        await this.showPage('timeout', this.currentUser);
+      } else if (bundle.exploration.status === 'completed' && this.currentPage !== 'completed') {
+        await this.showPage('completed', this.currentUser);
+      }
+    } catch {
+      /* keep local monotonic countdown on transient network error */
+    }
+  }
+
+  async handleTimerZero() {
+    if (this.expiringInFlight) return;
+    this.expiringInFlight = true;
+    this.stopTimerLoop();
+
+    try {
+      this.scannerDetector?.stopCamera();
+      this.arManager?.stop();
+      this.quizManager?.cancel();
+      this.animalFactCard?.classList.add('hidden');
+
+      const bundle = await fetchExplorationState();
+      if (bundle?.exploration) {
+        this.applyExplorationState(bundle.exploration, bundle.nesamateSync, bundle.nesamateReturnUrl);
+        if (bundle.exploration.status === 'active' && bundle.exploration.remainingSeconds > 0) {
+          this.startTimerLoop(bundle.exploration.remainingSeconds);
+          return;
+        }
+        if (bundle.exploration.status === 'completed') {
+          await this.showPage('completed', this.currentUser);
+          return;
+        }
+      }
+      if (this.exploration) {
+        this.exploration.status = 'expired';
+      }
+      await this.showPage('timeout', this.currentUser);
+    } catch {
+      if (this.exploration) this.exploration.status = 'expired';
+      await this.showPage('timeout', this.currentUser);
+    } finally {
+      this.expiringInFlight = false;
+    }
+  }
+
+  updateTimerDisplays(seconds, status) {
+    const formatted = `⏱️ ${formatMMSS(seconds)}`;
+    const isLoggedIn = Boolean(this.currentUser);
+
+    if (this.navTimerBadge) {
+      const hideNavTimer = !isLoggedIn || status === 'completed' || status === 'expired';
+      this.navTimerBadge.classList.toggle('hidden', hideNavTimer);
+      this.navTimerBadge.textContent = formatted;
+      this.navTimerBadge.classList.remove('timer-standby', 'timer-warning', 'timer-danger');
+      if (status === 'not_started') {
+        this.navTimerBadge.classList.add('timer-standby');
+        this.navTimerBadge.title = 'Timer 10 menit dimulai saat scan satwa pertama';
+      } else if (status === 'active') {
+        this.navTimerBadge.title = 'Sisa waktu eksplorasi';
+        if (seconds <= 30) this.navTimerBadge.classList.add('timer-danger');
+        else if (seconds <= 120) this.navTimerBadge.classList.add('timer-warning');
+      }
+    }
+
+    [this.scannerFsTimer, this.arFsTimer].forEach((el) => {
+      if (!el) return;
+      const showVpTimer = isLoggedIn && (status === 'active' || status === 'not_started');
+      el.classList.toggle('hidden', !showVpTimer);
+      el.textContent = formatted;
+      el.classList.remove('timer-warning', 'timer-danger');
+      if (status === 'active') {
+        if (seconds <= 30) el.classList.add('timer-danger');
+        else if (seconds <= 120) el.classList.add('timer-warning');
+      }
     });
   }
 
@@ -410,7 +700,7 @@ class App {
         this.navUserBadge.textContent = `${user.avatar || '👤'} ${user.name}`;
       }
       if (this.navPointsBadge) {
-        this.navPointsBadge.textContent = `⭐ ${user.totalPoints || 0} Poin`;
+        this.navPointsBadge.textContent = `⭐ ${user.totalPoints || 0} / 160 Poin`;
       }
       this.btnNavAuth?.classList.add('hidden');
       this.btnLogout?.classList.remove('hidden');
@@ -419,14 +709,15 @@ class App {
         this.navUserBadge.textContent = '👤 Tamu Penjelajah';
       }
       if (this.navPointsBadge) {
-        this.navPointsBadge.textContent = '⭐ 0 Poin';
+        this.navPointsBadge.textContent = '⭐ 0 / 160 Poin';
       }
+      this.navTimerBadge?.classList.add('hidden');
       this.btnNavAuth?.classList.remove('hidden');
       this.btnLogout?.classList.add('hidden');
     }
   }
 
-  onAnimalScanned(detection) {
+  async onAnimalScanned(detection) {
     if (!detection) return;
 
     if (detection.uploadStatus) {
@@ -489,13 +780,46 @@ class App {
       return;
     }
 
+    const animal = ANIMALS[detection.key];
+    if (!animal || this.scanRecordingInFlight) return;
+
+    this.scanRecordingInFlight = true;
+    try {
+      const scanRes = await recordAnimalScan(detection.key);
+      if (!scanRes) return;
+
+      if (scanRes.exploration) {
+        this.applyExplorationState(scanRes.exploration, scanRes.nesamateSync, scanRes.nesamateReturnUrl);
+      }
+
+      if (!scanRes.allowed) {
+        const dest = scanRes.exploration?.status === 'completed' ? 'completed' : 'timeout';
+        await this.showPage(dest, this.currentUser);
+        return;
+      }
+
+      this.activeAnimalAlreadyCompleted = Boolean(scanRes.alreadyCompleted);
+    } catch (err) {
+      if (this.detectionStatusPill) {
+        this.detectionStatusPill.textContent = `⚠️ ${err.message || 'Gagal mencatat pemindaian.'}`;
+        this.detectionStatusPill.style.borderColor = '#dc2626';
+        this.detectionStatusPill.style.color = '#991b1b';
+      }
+      this.scannerDetector.resumeScanning();
+      return;
+    } finally {
+      this.scanRecordingInFlight = false;
+    }
+
     sounds.playScanLock();
     this.activeAnimalKey = detection.key;
-    const animal = ANIMALS[detection.key];
-    if (!animal) return;
 
     if (this.detectionStatusPill) {
-      this.detectionStatusPill.innerHTML = `✨ <strong>${animal.name}</strong> Terdeteksi`;
+      if (this.activeAnimalAlreadyCompleted) {
+        this.detectionStatusPill.innerHTML = `✅ <strong>${animal.name}</strong> sudah ditemukan — Kuis selesai (0 poin tambahan)`;
+      } else {
+        this.detectionStatusPill.innerHTML = `✨ <strong>${animal.name}</strong> Terdeteksi`;
+      }
       this.detectionStatusPill.style.borderColor = '#416644';
       this.detectionStatusPill.style.color = '#1E3120';
       this.detectionStatusPill.classList.add('highlight-pulse');
@@ -510,23 +834,186 @@ class App {
     this.factReproduction.textContent = animal.reproduction;
     this.factUnique.textContent = animal.funFact;
 
+    if (this.factAlreadyCompletedBanner) {
+      this.factAlreadyCompletedBanner.classList.toggle('hidden', !this.activeAnimalAlreadyCompleted);
+    }
+    if (this.btnView3D) {
+      this.btnView3D.textContent = this.activeAnimalAlreadyCompleted
+        ? 'Lihat Satwa 3D (Tanpa Poin) 🦚'
+        : 'Jelajahi Satwa 3D 🦚';
+    }
+    if (this.btnGoToQuiz) {
+      this.btnGoToQuiz.textContent = this.activeAnimalAlreadyCompleted
+        ? '✓ Kuis Sudah Selesai — Pindai Satwa Lain'
+        : 'Lanjut ke Kuis Edukasi 🎯';
+    }
+
     this.animalFactCard.classList.remove('hidden');
   }
 
   async onQuizFinished(results) {
+    if (results?.backToScanner) {
+      sounds.playClick();
+      if (this.exploration?.status === 'completed') {
+        await this.showPage('completed', this.currentUser);
+      } else if (this.exploration?.status === 'expired') {
+        await this.showPage('timeout', this.currentUser);
+      } else {
+        await this.showPage('scanner');
+      }
+      return;
+    }
+
     sounds.playSuccess();
     const user = await getCurrentUser();
+    this.currentUser = user;
     this.updateNavbarUser(user);
-    this.showPage('leaderboard', user);
+    if (user?.exploration) {
+      this.applyExplorationState(user.exploration, user.nesamateSync, user.nesamateReturnUrl);
+    }
+
+    if (this.exploration?.status === 'completed' || results?.result?.missionCompleted) {
+      await this.showPage('completed', user);
+    } else if (this.exploration?.status === 'expired') {
+      await this.showPage('timeout', user);
+    } else {
+      await this.showPage('leaderboard', user);
+    }
+  }
+
+  renderAnimalChips(container, completedAnimals) {
+    if (!container) return;
+    const foundSet = new Set(completedAnimals || []);
+    container.innerHTML = Object.keys(ANIMALS)
+      .map((key) => {
+        const animal = ANIMALS[key];
+        const found = foundSet.has(key);
+        return `<span class="end-animal-chip ${found ? 'found' : ''}">${animal.icon} ${animal.name} ${found ? '✓' : ''}</span>`;
+      })
+      .join('');
+  }
+
+  renderTimeoutPage() {
+    const exp = this.exploration || {};
+    const completedList = exp.completedAnimals || this.currentUser?.scannedAnimals || [];
+    const totalPoints = exp.totalPoints ?? this.currentUser?.totalPoints ?? 0;
+
+    if (this.timeoutAnimalsCount) {
+      this.timeoutAnimalsCount.textContent = `${completedList.length} / 8`;
+    }
+    if (this.timeoutPointsTotal) {
+      this.timeoutPointsTotal.textContent = `${totalPoints} / 160`;
+    }
+    this.renderAnimalChips(this.timeoutAnimalsGrid, completedList);
+    if (this.btnReturnNesaMateTimeout) {
+      this.btnReturnNesaMateTimeout.href = this.nesamateReturnUrl || DEFAULT_NESAMATE_RETURN_URL;
+    }
+  }
+
+  async renderCompletedPage() {
+    const exp = this.exploration || {};
+    const completedList = exp.completedAnimals || this.currentUser?.scannedAnimals || [];
+    const totalPoints = exp.totalPoints ?? this.currentUser?.totalPoints ?? 0;
+    const durationSec = exp.durationSeconds ?? 0;
+
+    if (this.completedAnimalsCount) {
+      this.completedAnimalsCount.textContent = `${completedList.length} / 8`;
+    }
+    if (this.completedPointsTotal) {
+      this.completedPointsTotal.textContent = `${totalPoints} / 160`;
+    }
+    if (this.completedDuration) {
+      this.completedDuration.textContent = `${formatMMSS(durationSec)} (${formatReadableDuration(durationSec)})`;
+    }
+    this.renderAnimalChips(this.completedAnimalsGrid, completedList);
+
+    const hasVisitor = Boolean(this.currentUser?.nesamateVisitorId);
+    if (!hasVisitor) {
+      this.updateCompletedSyncUI('skipped', 'Mode pengujian internal: sinkronisasi NesaMate dilewati.');
+      return;
+    }
+
+    if (this.nesamateSync?.completed?.status === 'sent') {
+      this.updateCompletedSyncUI('sent', '✅ Hasil eksplorasi berhasil dikirim ke NesaMate.');
+      return;
+    }
+
+    await this.retryCompletedNesaMateSync();
+  }
+
+  updateCompletedSyncUI(state, message) {
+    if (this.nesamateSyncBox) {
+      this.nesamateSyncBox.classList.remove('pending', 'success', 'error');
+      if (state === 'sent' || state === 'skipped') {
+        this.nesamateSyncBox.classList.add('success');
+      } else if (state === 'failed') {
+        this.nesamateSyncBox.classList.add('error');
+      } else {
+        this.nesamateSyncBox.classList.add('pending');
+      }
+    }
+    if (this.nesamateSyncText) {
+      this.nesamateSyncText.textContent = message;
+    }
+    if (this.btnRetryNesaMateSync) {
+      this.btnRetryNesaMateSync.classList.toggle('hidden', state !== 'failed');
+      this.btnRetryNesaMateSync.disabled = state === 'pending';
+    }
+    if (this.btnReturnNesaMateCompleted) {
+      this.btnReturnNesaMateCompleted.disabled = !(state === 'sent' || state === 'skipped');
+    }
+  }
+
+  async retryCompletedNesaMateSync() {
+    if (this.syncInFlight) return;
+    this.syncInFlight = true;
+    this.updateCompletedSyncUI('pending', '🔄 Menyinkronkan hasil eksplorasi ke NesaMate...');
+    try {
+      const res = await syncCompletedToNesaMate();
+      if (!res) return;
+      if (res.exploration) {
+        this.applyExplorationState(res.exploration, res.nesamateSync, res.nesamateReturnUrl);
+      }
+      if (res.synced) {
+        this.updateCompletedSyncUI('sent', '✅ Hasil eksplorasi berhasil dikirim ke NesaMate.');
+      } else {
+        this.updateCompletedSyncUI(
+          'failed',
+          `⚠️ ${res.error || 'Gagal menyinkronkan ke NesaMate.'} Progresmu tetap aman tersimpan.`
+        );
+      }
+    } catch (err) {
+      this.updateCompletedSyncUI(
+        'failed',
+        `⚠️ ${err.message || 'Koneksi ke NesaMate terganggu.'} Progresmu tetap aman tersimpan.`
+      );
+    } finally {
+      this.syncInFlight = false;
+    }
   }
 
   async showPage(pageName, verifiedUser = undefined) {
-    if (!['welcome','auth'].includes(pageName) && !(verifiedUser === undefined ? await getCurrentUser() : verifiedUser)) {pageName='auth';this.updateNavbarUser(null);}
-    this.currentPage = pageName;
-    this.particleBg?.setPaused(['scanner','ar'].includes(pageName));
-    if (pageName === 'auth') this.animalFactCard?.classList.add('hidden');
+    if (!['welcome', 'auth'].includes(pageName) && !(verifiedUser === undefined ? await getCurrentUser() : verifiedUser)) {
+      pageName = 'auth';
+      this.updateNavbarUser(null);
+    }
 
-    // Hide header during splash loading screen, show on all other pages
+    // Lock terminal states so refresh or back-navigation never restarts ended sessions
+    const expStatus = this.exploration?.status;
+    if (!['welcome', 'auth'].includes(pageName)) {
+      if (expStatus === 'expired') {
+        pageName = 'timeout';
+      } else if (expStatus === 'completed') {
+        pageName = 'completed';
+      }
+    }
+
+    this.currentPage = pageName;
+    this.particleBg?.setPaused(['scanner', 'ar'].includes(pageName));
+    if (['auth', 'timeout', 'completed'].includes(pageName)) {
+      this.animalFactCard?.classList.add('hidden');
+    }
+
     if (this.appHeader) {
       if (pageName === 'welcome') {
         this.appHeader.classList.add('page-hidden');
@@ -547,6 +1034,9 @@ class App {
     if (pageName !== 'ar') {
       this.arManager.stop();
     }
+    if (pageName !== 'quiz') {
+      this.quizManager?.cancel();
+    }
 
     const dest = this.pages[pageName];
     if (dest) {
@@ -555,6 +1045,7 @@ class App {
     }
 
     if (pageName === 'scanner') {
+      this.updateScannerCompletedCards();
       await this.scannerDetector.startCamera();
       this.updateZoomDisplay();
     } else if (pageName === 'ar') {
@@ -562,12 +1053,21 @@ class App {
         const animal = ANIMALS[this.activeAnimalKey] || {};
         this.arSpeciesTitle.textContent = `Jelajahi Satwa: ${animal.name || 'Satwa'}`;
       }
+      if (this.btnGoToQuiz) {
+        this.btnGoToQuiz.textContent = this.activeAnimalAlreadyCompleted
+          ? '✓ Kuis Sudah Selesai — Pindai Satwa Lain'
+          : 'Lanjut ke Kuis Edukasi 🎯';
+      }
       await this.arManager.init();
       await this.arManager.start(this.activeAnimalKey);
     } else if (pageName === 'quiz') {
       await this.quizManager.startQuiz(this.activeAnimalKey);
     } else if (pageName === 'leaderboard') {
       await this.leaderboardManager.render();
+    } else if (pageName === 'timeout') {
+      this.renderTimeoutPage();
+    } else if (pageName === 'completed') {
+      await this.renderCompletedPage();
     }
 
     window.scrollTo({ top: 0, behavior: 'smooth' });

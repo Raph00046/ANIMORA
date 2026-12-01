@@ -238,7 +238,7 @@
           tbody.innerHTML = report.leaderboard.map((u) => {
             const badgesHtml = (u.unlockedBadges && u.unlockedBadges.length > 0)
               ? u.unlockedBadges.map(b => `<span class="badge-chip">✓ ${b.replace('_', ' ').toUpperCase()}</span>`).join(' ')
-              : `<span style="color: var(--text-muted); font-size: 0.8rem;">0/6 (Terkunci)</span>`;
+              : `<span style="color: var(--text-muted); font-size: 0.8rem;">0/8 (Terkunci)</span>`;
 
             const lastDate = u.lastActive ? new Date(u.lastActive).toLocaleString('id-ID') : '-';
 

@@ -6,7 +6,14 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import { supabase } from './supabase.js';
 import { requireAuth as validateSession, revokeSession, createSession } from './middleware/auth.js';
-import { nesamateLogin } from './middleware/nesamate.js';
+import {
+  nesamateLogin,
+  NESAMATE_RETURN_URL,
+  getNesaMateConfig,
+  getNesaMateSyncStatus,
+  ensureNesaMateStartedSynced,
+  ensureNesaMateCompletedSynced
+} from './middleware/nesamate.js';
 import { requireAdmin } from './middleware/admin.js';
 
 dotenv.config();
@@ -139,16 +146,72 @@ function mapSupabaseUser(row) {
     avatar: row.avatar,
     picture: row.picture,
     authProvider: row.auth_provider,
+    nesamateVisitorId: row.nesamate_visitor_id ?? null,
     googleSub: row.google_sub,
     passwordSalt: row.password_salt,
     passwordHash: row.password_hash,
     totalPoints: row.total_points ?? 0,
     scannedAnimals: row.scanned_animals ?? [],
     badges: row.badges ?? [],
+    explorationStatus: row.exploration_status || 'not_started',
+    explorationStartedAt: row.exploration_started_at || null,
+    explorationEndsAt: row.exploration_ends_at || null,
+    explorationEndedAt: row.exploration_ended_at || null,
     registeredAt: row.registered_at,
     lastActive: row.last_active,
     sessionsCount: row.sessions_count ?? 0
   };
+}
+
+async function getUserExplorationBundle(userId, visitorId) {
+  const { data: exploration, error } = await supabase.rpc('get_exploration_state', {
+    p_user_id: userId
+  });
+  if (error) throw error;
+
+  let nesamateSync = await getNesaMateSyncStatus(userId);
+  const config = getNesaMateConfig();
+
+  if (visitorId) {
+    if (exploration.status === 'active' && nesamateSync.started?.status === 'failed') {
+      ensureNesaMateStartedSynced({ userId, visitorId, exploration }).catch(() => {});
+    } else if (
+      (exploration.status === 'completed' || (exploration.status === 'expired' && config.sendCompletedOnTimeout)) &&
+      nesamateSync.completed?.status !== 'sent'
+    ) {
+      await ensureNesaMateCompletedSynced({ userId, visitorId, exploration });
+      nesamateSync = await getNesaMateSyncStatus(userId);
+    }
+  }
+
+  return {
+    exploration,
+    nesamateSync,
+    nesamateReturnUrl: NESAMATE_RETURN_URL
+  };
+}
+
+async function requireExplorationNotEnded(req, res, next) {
+  try {
+    const { data: exploration, error } = await supabase.rpc('get_exploration_state', {
+      p_user_id: req.auth.userId
+    });
+    if (error) throw error;
+    if (exploration.status === 'completed' || exploration.status === 'expired') {
+      return res.status(409).json({
+        error: exploration.status === 'completed'
+          ? 'Seluruh misi eksplorasi telah selesai.'
+          : 'Waktu eksplorasi telah habis.',
+        code: exploration.status === 'completed' ? 'EXPLORATION_COMPLETED' : 'EXPLORATION_EXPIRED',
+        exploration
+      });
+    }
+    req.explorationState = exploration;
+    next();
+  } catch (err) {
+    console.error('[EXPLORATION] Gate check failed:', err.message);
+    return res.status(503).json({ error: 'Layanan eksplorasi tidak tersedia.' });
+  }
 }
 
 // =========================================================================
@@ -594,10 +657,113 @@ app.get('/api/auth/me', requireAuth, async (req, res) => {
     const { data, error } = await supabase.from('users')
       .select('*').eq('id', req.auth.userId).single();
     if (error) throw error;
-    return res.json({ user: sanitizeUser(mapSupabaseUser(data)) });
+    const bundle = await getUserExplorationBundle(req.auth.userId, data.nesamate_visitor_id);
+    return res.json({
+      user: {
+        ...sanitizeUser(mapSupabaseUser(data)),
+        ...bundle
+      }
+    });
   } catch (err) {
     console.error('[AUTH] Profile lookup failed:', err.message);
     return res.status(503).json({ error: 'Gagal memuat akun.' });
+  }
+});
+
+// =========================================================================
+// EXPLORATION TIMER & NESAMATE EVENT SYNC ENDPOINTS
+// =========================================================================
+
+app.get('/api/exploration/state', requireAuth, async (req, res) => {
+  try {
+    const bundle = await getUserExplorationBundle(
+      req.auth.userId,
+      req.auth.profile?.nesamate_visitor_id
+    );
+    return res.json(bundle);
+  } catch (err) {
+    console.error('[EXPLORATION] State lookup failed:', err.message);
+    return res.status(503).json({ error: 'Gagal memuat status eksplorasi.' });
+  }
+});
+
+app.post('/api/exploration/scan', requireAuth, async (req, res) => {
+  const { animalKey } = req.body || {};
+  if (typeof animalKey !== 'string' || !Object.hasOwn(SCIENTIFIC_FACTS, animalKey)) {
+    return res.status(400).json({ error: 'Jenis hewan tidak valid.' });
+  }
+  try {
+    const { data, error } = await supabase.rpc('record_exploration_scan', {
+      p_user_id: req.auth.userId,
+      p_animal_key: animalKey
+    });
+    if (error) throw error;
+
+    const visitorId = req.auth.profile?.nesamate_visitor_id;
+    if (data?.justStarted && visitorId) {
+      // Fire-and-forget started event so gameplay/UI never stalls if NesaMate is slow
+      ensureNesaMateStartedSynced({
+        userId: req.auth.userId,
+        visitorId,
+        exploration: data.exploration,
+        firstAnimal: animalKey
+      }).catch(() => {});
+    }
+
+    const nesamateSync = await getNesaMateSyncStatus(req.auth.userId);
+    return res.json({
+      allowed: Boolean(data?.allowed),
+      justStarted: Boolean(data?.justStarted),
+      alreadyCompleted: Boolean(data?.alreadyCompleted),
+      exploration: data?.exploration,
+      nesamateSync,
+      nesamateReturnUrl: NESAMATE_RETURN_URL
+    });
+  } catch (err) {
+    console.error('[EXPLORATION] Scan record failed:', err.message);
+    return res.status(503).json({ error: 'Gagal mencatat pemindaian satwa.' });
+  }
+});
+
+app.post('/api/nesamate/sync-completed', requireAuth, async (req, res) => {
+  try {
+    const { data: exploration, error } = await supabase.rpc('get_exploration_state', {
+      p_user_id: req.auth.userId
+    });
+    if (error) throw error;
+
+    const config = getNesaMateConfig();
+    const canSync =
+      exploration.status === 'completed' ||
+      (exploration.status === 'expired' && config.sendCompletedOnTimeout);
+
+    if (!canSync) {
+      return res.status(409).json({
+        error: 'Sesi eksplorasi belum selesai.',
+        exploration
+      });
+    }
+
+    const visitorId = req.auth.profile?.nesamate_visitor_id;
+    const syncResult = await ensureNesaMateCompletedSynced({
+      userId: req.auth.userId,
+      visitorId,
+      exploration
+    });
+    const nesamateSync = await getNesaMateSyncStatus(req.auth.userId);
+
+    return res.json({
+      synced: Boolean(syncResult?.synced),
+      status: syncResult?.status || 'failed',
+      eventId: syncResult?.eventId || null,
+      error: syncResult?.error || null,
+      exploration,
+      nesamateSync,
+      nesamateReturnUrl: NESAMATE_RETURN_URL
+    });
+  } catch (err) {
+    console.error('[NESAMATE] Manual completed sync failed:', err.message);
+    return res.status(503).json({ error: 'Gagal menyinkronkan ke NesaMate.' });
   }
 });
 
@@ -659,6 +825,7 @@ async function handleFastAPIPredict(req, res) {
 app.post(['/api/scanner/predict', '/api/keras/predict'],
   (req,res,next)=>{req.scanTiming={start:performance.now()};next();},
   requireAuth,
+  requireExplorationNotEnded,
   (req,res,next)=>{req.scanTiming.auth=performance.now()-req.scanTiming.start;next();},
   limitAI,
   (req,res,next)=>{req.scanTiming.rate=performance.now()-req.scanTiming.start-req.scanTiming.auth;next();},
@@ -684,9 +851,30 @@ async function createQuiz(req, res, source, animalKey, bank) {
     const order = [0,1,2,3]; for(let i=3;i>0;i--){const k=crypto.randomInt(i+1);[order[i],order[k]]=[order[k],order[i]];}
     return {question:q.question, options:order.map(i=>q.options[i]), correctIndex:order.indexOf(q.correctIndex), category:String(q.category||'Biologi Satwa'), explanation:String(q.explanation||'')};
   });
-  const {data,error}=await supabase.from('quiz_sessions').insert({user_id:req.auth.userId,animal_key:animalKey,questions}).select('id').single();
-  if(error) throw error;
-  return res.json({source,animalKey,sessionId:data.id,questions:questions.map(({correctIndex,explanation,...q})=>q)});
+  const { data, error } = await supabase.rpc('prepare_quiz_session', {
+    p_user_id: req.auth.userId,
+    p_animal_key: animalKey,
+    p_questions: questions
+  });
+  if (error) throw error;
+  if (data?.rejected) {
+    return res.status(409).json({
+      error: data.message || 'Kuis tidak tersedia.',
+      code: data.code,
+      exploration: data.exploration
+    });
+  }
+  const safeQuestions = (data.questions || []).map(({ correctIndex, explanation, ...q }) => q);
+  return res.json({
+    source: data.resumed ? 'resumed_session' : source,
+    animalKey,
+    sessionId: data.sessionId,
+    resumed: Boolean(data.resumed),
+    answeredQuestions: data.answeredQuestions || [],
+    sessionPoints: data.sessionPoints || 0,
+    questions: safeQuestions,
+    exploration: data.exploration
+  });
 }
 
 app.post('/api/quiz/answer', requireAuth, limitAI, async (req,res)=>{
@@ -695,6 +883,28 @@ app.post('/api/quiz/answer', requireAuth, limitAI, async (req,res)=>{
   try {
     const {data,error}=await supabase.rpc('submit_quiz_answer',{p_user_id:req.auth.userId,p_session_id:sessionId,p_question_index:questionIndex,p_selected_option:selectedOption});
     if(error){if(error.code==='P0001')return res.status(409).json({error:'Sesi kuis tidak aktif atau jawaban sudah tercatat. Periksa profil atau mulai kuis baru.'});throw error;}
+    if(data?.rejected){
+      return res.status(409).json({
+        error: data.message || 'Jawaban tidak dapat diproses.',
+        code: data.code,
+        exploration: data.exploration
+      });
+    }
+    if(data?.missionCompleted){
+      const visitorId = req.auth.profile?.nesamate_visitor_id;
+      const syncResult = await ensureNesaMateCompletedSynced({
+        userId: req.auth.userId,
+        visitorId,
+        exploration: data.exploration
+      });
+      const nesamateSync = await getNesaMateSyncStatus(req.auth.userId);
+      return res.json({
+        ...data,
+        nesamateSync,
+        syncResult,
+        nesamateReturnUrl: NESAMATE_RETURN_URL
+      });
+    }
     return res.json(data);
   }catch(e){console.error('[QUIZ]',e.message);return res.status(503).json({error:'Gagal menyimpan jawaban.'});}
 });
@@ -712,7 +922,47 @@ app.post('/api/quiz/generate', requireAuth, limitAI, async (req, res) => {
       return res.status(400).json({ error: 'Spesies hewan tidak valid' });
     }
 
+    // Gate early before calling Gemini: check timer state, completion, or resumable session
+    const { data: exploration, error: stateError } = await supabase.rpc('get_exploration_state', {
+      p_user_id: req.auth.userId
+    });
+    if (stateError) throw stateError;
+    if (exploration.status === 'expired' || exploration.status === 'completed' || exploration.status === 'not_started') {
+      return res.status(409).json({
+        error: exploration.status === 'expired'
+          ? 'Waktu eksplorasi telah habis.'
+          : exploration.status === 'completed'
+          ? 'Seluruh misi eksplorasi telah selesai.'
+          : 'Silakan pindai satwa terlebih dahulu sebelum memulai kuis.',
+        code: exploration.status === 'expired'
+          ? 'EXPLORATION_EXPIRED'
+          : exploration.status === 'completed'
+          ? 'EXPLORATION_COMPLETED'
+          : 'SCAN_REQUIRED',
+        exploration
+      });
+    }
+    if (Array.isArray(exploration.completedAnimals) && exploration.completedAnimals.includes(animalKey)) {
+      return res.status(409).json({
+        error: 'Hewan ini sudah ditemukan dan kuisnya sudah diselesaikan. Tidak dapat memberikan poin tambahan.',
+        code: 'ANIMAL_ALREADY_COMPLETED',
+        exploration
+      });
+    }
+
+    const { data: existingOpenSession } = await supabase
+      .from('quiz_sessions')
+      .select('id')
+      .eq('user_id', req.auth.userId)
+      .eq('animal_key', animalKey)
+      .is('completed_at', null)
+      .maybeSingle();
+
     const fallbackQuestions = FALLBACK_QUIZ_BANK[animalKey] || [];
+    if (existingOpenSession) {
+      const shuffledFallback = [...fallbackQuestions].sort(() => 0.5 - Math.random());
+      return await createQuiz(req, res, 'resumed_session', animalKey, shuffledFallback);
+    }
     const apiKey = process.env.GEMINI_API_KEY ? process.env.GEMINI_API_KEY.trim() : null;
 
     // Return cached Gemini questions immediately if fresh (< 10 mins)
@@ -889,6 +1139,7 @@ app.get('/api/admin/report', requireAuth, requireAdmin, async (req, res) => {
         totalPoints: u.totalPoints,
         unlockedBadges: u.badges || [],
         badgesCount: (u.badges || []).length,
+        explorationStatus: u.explorationStatus || 'not_started',
         registeredAt: u.registeredAt,
         lastActive: u.lastActive
       })),

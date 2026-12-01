@@ -41,7 +41,7 @@ export class LeaderboardManager {
           <div class="player-score-stat">
             <span class="stat-title">Total Poin Edukasi</span>
             <span class="stat-digits">${playerPoints}</span>
-            <span class="stat-unit">PTS</span>
+            <span class="stat-unit">/ 160 PTS</span>
           </div>
         </div>
 

@@ -24,6 +24,14 @@ export class QuizManager {
     this.autoAdvanceTimer = null;
   }
 
+  cancel() {
+    if (this.autoAdvanceTimer) {
+      clearTimeout(this.autoAdvanceTimer);
+      this.autoAdvanceTimer = null;
+    }
+    this.hasAnsweredCurrent = true;
+  }
+
   async startQuiz(animalKey) {
     if (this.autoAdvanceTimer) {
       clearTimeout(this.autoAdvanceTimer);
@@ -34,22 +42,35 @@ export class QuizManager {
     this.scoreEarnedInSession = 0;
     this.selectedOption = null;
     this.hasAnsweredCurrent = false;
+    this.latestResult = null;
 
     this.renderLoading();
 
     this.sessionId = null;
     try {
-      const response = await fetch('/api/quiz/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({animalKey,count:2}),signal:AbortSignal.timeout(15000)});
+      const response = await fetch('/api/quiz/generate',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({animalKey,count:2}),signal:AbortSignal.timeout(15000)});
       if(response.status===401){window.dispatchEvent(new Event('animora-session-expired'));return;}
       const data=await response.json();
+      if(response.status===409 && (data.code==='EXPLORATION_EXPIRED' || data.code==='EXPLORATION_COMPLETED')){
+        window.dispatchEvent(new CustomEvent('animora-exploration-ended',{detail:data}));
+        return;
+      }
       if(!response.ok||!data.sessionId||data.questions?.length!==2)throw new Error(data.error||'Kuis tidak tersedia');
-      this.sessionId=data.sessionId;this.questions=data.questions;this.renderQuestion();
+      this.sessionId=data.sessionId;
+      this.questions=data.questions;
+      this.scoreEarnedInSession=Number(data.sessionPoints)||0;
+      const answered = Array.isArray(data.answeredQuestions) ? data.answeredQuestions : [];
+      this.currentQuestionIndex = answered.includes(0) && !answered.includes(1) ? 1 : 0;
+      if (data.exploration) {
+        window.dispatchEvent(new CustomEvent('animora-exploration-updated',{detail:{exploration:data.exploration}}));
+      }
+      this.renderQuestion();
     }catch(e){this.renderFailure(e.message);}
   }
 
   renderFailure(message){
-    this.containerElement.innerHTML=`<div class="glass-panel"><p>${esc(message)}</p><button class="btn-primary" id="retry-quiz">Mulai kuis baru</button> <button class="btn-primary" id="quiz-profile">Lihat papan peringkat</button></div>`;
-    this.containerElement.querySelector('#retry-quiz').onclick=()=>this.startQuiz(this.currentAnimalKey);
+    this.containerElement.innerHTML=`<div class="glass-panel" style="text-align:center; padding:28px;"><p style="margin-bottom:16px; font-weight:700; color:var(--primary-dark);">${esc(message)}</p><div style="display:flex; gap:10px; justify-content:center; flex-wrap:wrap;"><button class="btn-primary" id="retry-quiz">Kembali ke Pemindai 📷</button> <button class="btn-secondary" id="quiz-profile">Lihat Papan Peringkat 🏆</button></div></div>`;
+    this.containerElement.querySelector('#retry-quiz').onclick=()=>this.onQuizComplete({backToScanner:true});
     this.containerElement.querySelector('#quiz-profile').onclick=()=>this.onQuizComplete({});
   }
 
@@ -151,10 +172,17 @@ export class QuizManager {
     submitBtn.textContent='Memvalidasi jawaban...';
     let result;
     try {
-      const response=await fetch('/api/quiz/answer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:this.sessionId,questionIndex:this.currentQuestionIndex,selectedOption:this.selectedOption}),signal:AbortSignal.timeout(15000)});
+      const response=await fetch('/api/quiz/answer',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:this.sessionId,questionIndex:this.currentQuestionIndex,selectedOption:this.selectedOption}),signal:AbortSignal.timeout(15000)});
       if(response.status===401){window.dispatchEvent(new Event('animora-session-expired'));return;}
-      result=await response.json();if(!response.ok)throw new Error(result.error||'Validasi gagal');
+      result=await response.json();
+      if(response.status===409 && (result.code==='EXPLORATION_EXPIRED' || result.code==='EXPLORATION_COMPLETED')){
+        window.dispatchEvent(new CustomEvent('animora-exploration-ended',{detail:result}));
+        return;
+      }
+      if(!response.ok)throw new Error(result.error||'Validasi gagal');
     }catch(e){this.renderFailure(e.message);return;}
+    this.latestResult=result;
+    window.dispatchEvent(new CustomEvent('animora-exploration-updated',{detail:result}));
     const isCorrect=result.correct===true;
     this.scoreEarnedInSession=result.sessionPoints;
     q.correctIndex=result.correctIndex;q.explanation=result.explanation;
@@ -184,7 +212,9 @@ export class QuizManager {
           this.renderQuestion();
         };
       } else {
-        submitBtn.textContent = 'Buka Papan Peringkat & Koleksi 🏆';
+        submitBtn.textContent = result.missionCompleted
+          ? 'Lihat Hasil Eksplorasi 🏆'
+          : 'Buka Papan Peringkat & Koleksi 🏆';
         submitBtn.disabled = false;
         submitBtn.onclick = async () => {
           sounds.playSuccess();
@@ -202,13 +232,15 @@ export class QuizManager {
         <div class="feedback-icon-box">❌</div>
         <div class="feedback-text-box">
           <h4>Jawaban Salah (+0 Poin)</h4>
-          <p>${hasNext ? 'Otomatis lanjut ke pertanyaan berikutnya...' : 'Menuju papan peringkat...'}</p>
+          <p>${hasNext ? 'Otomatis lanjut ke pertanyaan berikutnya...' : (result.missionCompleted ? 'Menuju ringkasan eksplorasi...' : 'Menuju papan peringkat...')}</p>
         </div>
       `;
       feedbackBox.classList.remove('hidden');
 
       submitBtn.disabled = true;
-      submitBtn.textContent = hasNext ? 'Melanjutkan ke Soal Berikutnya...' : 'Membuka Papan Peringkat...';
+      submitBtn.textContent = hasNext
+        ? 'Melanjutkan ke Soal Berikutnya...'
+        : (result.missionCompleted ? 'Menyelesaikan Eksplorasi...' : 'Membuka Papan Peringkat...');
 
       this.autoAdvanceTimer = setTimeout(async () => {
         this.autoAdvanceTimer = null;
@@ -223,6 +255,10 @@ export class QuizManager {
   }
 
   async completeSession() {
-    this.onQuizComplete({animalKey:this.currentAnimalKey,pointsEarned:this.scoreEarnedInSession});
+    this.onQuizComplete({
+      animalKey: this.currentAnimalKey,
+      pointsEarned: this.scoreEarnedInSession,
+      result: this.latestResult
+    });
   }
 }

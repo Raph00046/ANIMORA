@@ -23,7 +23,7 @@ if (!Number.isInteger(SESSION_DAYS) ||
 const COOKIE_OPTIONS = {
     httpOnly: true,
     secure: IS_PRODUCTION,
-    sameSite: 'strict',
+    sameSite: 'lax',
     path: '/'
 };
 
