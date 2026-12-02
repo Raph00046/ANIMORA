@@ -372,6 +372,14 @@ export async function ensureNesaMateStartedSynced({ userId, visitorId, explorati
 export async function ensureNesaMateCompletedSynced({ userId, visitorId, exploration }) {
   if (!visitorId) return { synced: true, skipped: true, status: 'skipped' };
 
+  // A completed database session may represent a timeout.
+  const status = exploration?.status;
+  const timedOut = status === 'expired' || exploration?.completionReason === 'timeout';
+  const ended = status === 'completed' || status === 'expired';
+  if (!ended || (timedOut && !getNesaMateConfig().sendCompletedOnTimeout)) {
+    return { synced: false, skipped: true, status: 'skipped' };
+  }
+
   // Ensure started event was delivered first if possible
   if (exploration?.startedAt) {
     await ensureNesaMateStartedSynced({ userId, visitorId, exploration }).catch(() => {});

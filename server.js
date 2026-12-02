@@ -1,3 +1,4 @@
+
 import express from 'express';
 import dotenv from 'dotenv';
 import path from 'path';
@@ -5,7 +6,7 @@ import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import { supabase } from './supabase.js';
-import { requireAuth as validateSession, revokeSession, createSession } from './middleware/auth.js';
+import { requireAuth as validateSession, revokeSession, createSession, validateScannerRequest } from './middleware/auth.js';
 import {
   nesamateLogin,
   NESAMATE_RETURN_URL,
@@ -154,6 +155,7 @@ function mapSupabaseUser(row) {
     scannedAnimals: row.scanned_animals ?? [],
     badges: row.badges ?? [],
     explorationStatus: row.exploration_status || 'not_started',
+    explorationCompletionReason: row.exploration_completion_reason ?? null,
     explorationStartedAt: row.exploration_started_at || null,
     explorationEndsAt: row.exploration_ends_at || null,
     explorationEndedAt: row.exploration_ended_at || null,
@@ -161,6 +163,17 @@ function mapSupabaseUser(row) {
     lastActive: row.last_active,
     sessionsCount: row.sessions_count ?? 0
   };
+}
+
+function isExplorationTimeout(exploration) {
+  return exploration.status === 'expired' ||
+    (exploration.status === 'completed' && exploration.completionReason === 'timeout');
+}
+
+function canSyncExplorationCompleted(exploration, config) {
+  return isExplorationTimeout(exploration)
+    ? config.sendCompletedOnTimeout === true
+    : exploration.status === 'completed';
 }
 
 async function getUserExplorationBundle(userId, visitorId) {
@@ -176,7 +189,7 @@ async function getUserExplorationBundle(userId, visitorId) {
     if (exploration.status === 'active' && nesamateSync.started?.status === 'failed') {
       ensureNesaMateStartedSynced({ userId, visitorId, exploration }).catch(() => {});
     } else if (
-      (exploration.status === 'completed' || (exploration.status === 'expired' && config.sendCompletedOnTimeout)) &&
+      canSyncExplorationCompleted(exploration, config) &&
       nesamateSync.completed?.status !== 'sent'
     ) {
       await ensureNesaMateCompletedSynced({ userId, visitorId, exploration });
@@ -199,10 +212,10 @@ async function requireExplorationNotEnded(req, res, next) {
     if (error) throw error;
     if (exploration.status === 'completed' || exploration.status === 'expired') {
       return res.status(409).json({
-        error: exploration.status === 'completed'
-          ? 'Seluruh misi eksplorasi telah selesai.'
-          : 'Waktu eksplorasi telah habis.',
-        code: exploration.status === 'completed' ? 'EXPLORATION_COMPLETED' : 'EXPLORATION_EXPIRED',
+        error: isExplorationTimeout(exploration)
+          ? 'Waktu eksplorasi telah habis.'
+          : 'Seluruh misi eksplorasi telah selesai.',
+        code: isExplorationTimeout(exploration) ? 'EXPLORATION_EXPIRED' : 'EXPLORATION_COMPLETED',
         exploration
       });
     }
@@ -733,9 +746,7 @@ app.post('/api/nesamate/sync-completed', requireAuth, async (req, res) => {
     if (error) throw error;
 
     const config = getNesaMateConfig();
-    const canSync =
-      exploration.status === 'completed' ||
-      (exploration.status === 'expired' && config.sendCompletedOnTimeout);
+    const canSync = canSyncExplorationCompleted(exploration, config);
 
     if (!canSync) {
       return res.status(409).json({
@@ -814,7 +825,7 @@ async function handleFastAPIPredict(req, res) {
     const data = await upstream.json();
     if (data.status !== 'success' || typeof data.detected !== 'boolean' || typeof data.accepted !== 'boolean') return res.status(502).json({error:'Respons AI tidak valid.'});
     const accepted = data.detected && data.accepted && Object.hasOwn(CLASS_MAP,data.label) && Number.isFinite(data.confidence) && data.confidence >= 0.8 && data.confidence <= 1;
-    const timing = {auth_ms:Math.round(req.scanTiming.auth),rate_ms:Math.round(req.scanTiming.rate),upstream_ms:Math.round(performance.now()-upstreamStart),proxy_ms:Math.round(performance.now()-req.scanTiming.start)};
+    const timing = {auth_ms:Math.round(req.scanTiming.gate),rate_ms:0,validation_ms:Math.round(req.scanTiming.gate),validation_mode:"combined_rpc",upstream_ms:Math.round(performance.now()-upstreamStart),proxy_ms:Math.round(performance.now()-req.scanTiming.start)};
     console.info('[SCAN_TIMING]', JSON.stringify({...timing,gpu_pipeline_ms:data.total_ms,accepted}));
     return res.json({...data, timing, available:true, accepted, label:accepted ? data.label : 'unknown', animalKey:accepted ? CLASS_MAP[data.label] : null});
   } catch (error) {
@@ -824,11 +835,7 @@ async function handleFastAPIPredict(req, res) {
 }
 app.post(['/api/scanner/predict', '/api/keras/predict'],
   (req,res,next)=>{req.scanTiming={start:performance.now()};next();},
-  requireAuth,
-  requireExplorationNotEnded,
-  (req,res,next)=>{req.scanTiming.auth=performance.now()-req.scanTiming.start;next();},
-  limitAI,
-  (req,res,next)=>{req.scanTiming.rate=performance.now()-req.scanTiming.start-req.scanTiming.auth;next();},
+  (req,res,next)=>validateScannerRequest(req,res,next,testEnabled()),
   handleFastAPIPredict);
 
 // API: Get animal educational profile
@@ -929,12 +936,12 @@ app.post('/api/quiz/generate', requireAuth, limitAI, async (req, res) => {
     if (stateError) throw stateError;
     if (exploration.status === 'expired' || exploration.status === 'completed' || exploration.status === 'not_started') {
       return res.status(409).json({
-        error: exploration.status === 'expired'
+        error: isExplorationTimeout(exploration)
           ? 'Waktu eksplorasi telah habis.'
           : exploration.status === 'completed'
           ? 'Seluruh misi eksplorasi telah selesai.'
           : 'Silakan pindai satwa terlebih dahulu sebelum memulai kuis.',
-        code: exploration.status === 'expired'
+        code: isExplorationTimeout(exploration)
           ? 'EXPLORATION_EXPIRED'
           : exploration.status === 'completed'
           ? 'EXPLORATION_COMPLETED'

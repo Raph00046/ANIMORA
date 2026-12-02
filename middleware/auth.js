@@ -187,3 +187,42 @@ export async function revokeSession(req, res) {
 
     clearSessionCookie(res);
 }
+
+// Scanner-only gate: one database round trip, no cached authorization.
+export async function validateScannerRequest(req, res, next, allowTest) {
+    try {
+        const token = getSessionToken(req);
+        if (!token) return res.status(401).json({error:'Authentication required'});
+        const {data, error} = await supabase.rpc('validate_scanner_request', {
+            p_token_hash: hashToken(token), p_allow_test: allowTest === true
+        });
+        if (error) throw error;
+        switch (data?.result) {
+            case 'invalid_session':
+                clearSessionCookie(res);
+                return res.status(401).json({error:'Invalid or expired session'});
+            case 'test_disabled':
+                return res.status(401).json({error:'Sesi testing dinonaktifkan'});
+            case 'provider_denied':
+                return res.status(401).json({error:'Silakan masuk melalui aplikasi NesaMate'});
+            case 'ended': {
+                const exploration = data.exploration;
+                const timeout = exploration.status === 'expired' || exploration.completionReason === 'timeout';
+                return res.status(409).json({error:timeout?'Waktu eksplorasi telah habis.':'Seluruh misi eksplorasi telah selesai.',code:timeout?'EXPLORATION_EXPIRED':'EXPLORATION_COMPLETED',exploration});
+            }
+            case 'rate_limited':
+                res.setHeader('Retry-After','1');
+                return res.status(429).json({error:'Too many AI requests'});
+            case 'allowed':
+                if (!data.auth?.userId || !data.auth?.sessionId || !data.auth?.profile || !data.exploration) throw new Error('Invalid scanner authorization response');
+                req.auth = data.auth;
+                req.explorationState = data.exploration;
+                req.scanTiming.gate = performance.now() - req.scanTiming.start;
+                return next();
+            default: throw new Error('Invalid scanner authorization result');
+        }
+    } catch (error) {
+        console.error('[SCANNER AUTH]', error.message);
+        return res.status(503).json({error:'Layanan validasi scanner tidak tersedia.'});
+    }
+}

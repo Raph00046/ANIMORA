@@ -5,6 +5,19 @@
  * 2. Client-Side IndexedDB (AI_Animal_Companion_DB)
  */
 
+// Translate terminal database states into presentation states without changing the raw status.
+export function explorationUIStatus(exploration) {
+  if (exploration?.status === 'completed' && exploration.completionReason === 'timeout') return 'expired';
+  return exploration?.status;
+}
+
+export function explorationEndCode(data) {
+  const status = explorationUIStatus(data?.exploration);
+  if (status === 'expired') return 'EXPLORATION_EXPIRED';
+  if (status === 'completed') return 'EXPLORATION_COMPLETED';
+  return data?.code;
+}
+
 const DB_NAME = 'AI_Animal_Companion_DB';
 const DB_VERSION = 2;
 

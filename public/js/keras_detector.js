@@ -33,6 +33,7 @@ export class KerasDetector {
     this.bufferSize = 3;
     this.minConsensus = 2;
     this.lastTargetCenter = null;
+    this.missedPredictions = 0;
 
     this.confidenceThreshold = 0.8;
     this.generation = 0;
@@ -134,15 +135,33 @@ export class KerasDetector {
     const {width,height} = this.getSourceDimensions(source);
     if (!width || !height) throw new Error('Gambar belum siap');
     const canvas = this.encodeCanvas ||= document.createElement('canvas');
-    const scale = Math.min(1, (source === this.videoElement ? 640 : 960) / Math.max(width,height));
+    const scale = Math.min(1, 1280 / Math.max(width,height));
     canvas.width = Math.max(1,Math.round(width*scale));
     canvas.height = Math.max(1,Math.round(height*scale));
     canvas.getContext('2d').drawImage(source,0,0,canvas.width,canvas.height);
     const requestStart=performance.now();
-    const res = await fetch('/api/scanner/predict', {method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({imageBase64:canvas.toDataURL('image/jpeg',0.75)}),signal:AbortSignal.timeout(20000)});
+    // Keep the original aspect ratio and respect the server's decoded 2 MiB limit.
+    let quality = 0.90;
+    let imageBase64, imageBytes;
+    const maxBytes = 2 * 1024 * 1024;
+    for (;;) {
+      imageBase64 = canvas.toDataURL('image/jpeg', quality);
+      if (!imageBase64.startsWith('data:image/jpeg;base64,')) throw new Error('JPEG encoding failed');
+      const encoded = imageBase64.split(',')[1];
+      imageBytes = encoded.length * 3 / 4 - (encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0);
+      if (imageBytes <= maxBytes) break;
+      if (quality > 0.71) { quality = Math.max(0.70, quality - 0.05); continue; }
+      if (Math.max(canvas.width, canvas.height) <= 320) throw new Error('Gambar terlalu besar');
+      canvas.width = Math.max(1, Math.round(canvas.width * 0.8));
+      canvas.height = Math.max(1, Math.round(canvas.height * 0.8));
+      canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
+      quality = 0.90;
+    }
+    const encode_ms = Math.round(performance.now()-requestStart);
+    const res = await fetch('/api/scanner/predict', {method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({imageBase64}),signal:AbortSignal.timeout(20000)});
     if (!res.ok) { const e = new Error('AI request gagal'); e.status=res.status; throw e; }
     const d = await res.json();
-    console.info('[SCAN_TIMING]', {roundtrip_ms:Math.round(performance.now()-requestStart),...d.timing,gpu_pipeline_ms:d.total_ms,accepted:d.accepted});
+    console.info('[SCAN_TIMING]', {roundtrip_ms:Math.round(performance.now()-requestStart),...d.timing,gpu_pipeline_ms:d.total_ms,accepted:d.accepted,source_width:width,source_height:height,input_width:canvas.width,input_height:canvas.height,image_kb:Math.round(imageBytes/1024),jpeg_quality:Math.round(quality*100),encode_ms});
     const b = d.bbox;
     const bbox = b && d.image_width>0 && d.image_height>0 ? {x:b.x1/d.image_width,y:b.y1/d.image_height,width:(b.x2-b.x1)/d.image_width,height:(b.y2-b.y1)/d.image_height} : null;
     const key = d.accepted && d.confidence>=0.8 && ANIMALS[d.animalKey] ? d.animalKey : null;
@@ -163,6 +182,7 @@ export class KerasDetector {
   resetSmoothingBuffer() {
     this.predictionBuffer = [];
     this.lastTargetCenter = null;
+    this.missedPredictions = 0;
   }
 
   /**
@@ -192,9 +212,9 @@ export class KerasDetector {
       const constraints = {
         video: {
           facingMode: { ideal: this.facingMode },
-          width: { ideal: 640 },
-          height: { ideal: 480 },
-          frameRate: { ideal: 24, max: 30 }
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+          frameRate: { ideal: 30, max: 30 }
         },
         audio: false
       };
@@ -209,6 +229,11 @@ export class KerasDetector {
       this.videoTrack = this.stream.getVideoTracks()[0];
       if (this.videoTrack && typeof this.videoTrack.getCapabilities === 'function') {
         const capabilities = this.videoTrack.getCapabilities();
+        if (Array.isArray(capabilities.focusMode) && capabilities.focusMode.includes('continuous')) {
+          try { await this.videoTrack.applyConstraints({advanced:[{focusMode:'continuous'}]}); }
+          catch (error) { console.warn('Continuous autofocus unavailable:', error.message); }
+          if (generation !== this.generation) return false;
+        }
         if ('zoom' in capabilities) {
           this.hasHardwareZoom = true;
           this.minZoom = capabilities.zoom.min || 1.0;
@@ -216,6 +241,12 @@ export class KerasDetector {
         }
       }
 
+      console.info('[CAMERA_SETTINGS]', {
+        width: this.videoElement.videoWidth,
+        height: this.videoElement.videoHeight,
+        frameRate: this.videoTrack?.getSettings?.().frameRate,
+        focusMode: this.videoTrack?.getSettings?.().focusMode
+      });
       this.isScanning = true;
       this.applyZoom(this.zoomLevel);
       this.scanLoop();
@@ -298,7 +329,7 @@ export class KerasDetector {
       }
       const img = document.createElement('canvas');
       const {width,height} = this.getSourceDimensions(decoded);
-      const scale = Math.min(1,960/Math.max(width,height));
+      const scale = Math.min(1,1280/Math.max(width,height));
       img.width = Math.max(1,Math.round(width*scale));
       img.height = Math.max(1,Math.round(height*scale));
       try { img.getContext('2d').drawImage(decoded,0,0,img.width,img.height); }
@@ -374,7 +405,7 @@ export class KerasDetector {
     if(this.isLocked)return;
     if(!this.guardReady){this.handleDetectionResult({modelError:'Pemindai sedang disiapkan atau tidak tersedia.'});return;}
     const now=performance.now();
-    if(now-(this.lastGuardAt ?? -Infinity)<100)return;
+    if(now-(this.lastGuardAt ?? -Infinity)<100){this.drawDetectionBox(this.currentDetection);return;}
     this.lastGuardAt=now;
     const human=this.detectHumanWithMediaPipe();
     if(human){this.generation++;this.resetSmoothingBuffer();this.currentDetection=human;this.handleDetectionResult(human);this.drawDetectionBox(human);return;}
@@ -389,20 +420,42 @@ export class KerasDetector {
   async runSinglePipelineInference(){
     const generation=this.generation;
     try{
+      const capturedAt = performance.now();
       const d=await this.predict(this.videoElement);
       if(generation!==this.generation || !this.isScanning || this.isLocked)return;
       if(this.modelState!=='ready'){this.modelState='ready';this.onModelStatusChange({mode:'ready',label:'Pemindai siap',detail:'Siap mengenali satwa'});}
-      if(!d.bbox){this.resetSmoothingBuffer();this.currentDetection=null;this.handleDetectionResult({noObject:true});return;}
-      const cx=d.bbox.x+d.bbox.width/2,cy=d.bbox.y+d.bbox.height/2;
-      if(this.lastTargetCenter && Math.hypot(cx-this.lastTargetCenter.cx,cy-this.lastTargetCenter.cy)>0.25)this.resetSmoothingBuffer();
-      this.lastTargetCenter={cx,cy};
-      this.predictionBuffer.push(d.key?d:null);if(this.predictionBuffer.length>this.bufferSize)this.predictionBuffer.shift();
-      const counts=new Map();for(const v of this.predictionBuffer)if(v)counts.set(v.key,(counts.get(v.key)||0)+1);
-      const count=d.key?(counts.get(d.key)||0):0;
-      if(count>=this.minConsensus){
+      const now = performance.now();
+      this.predictionBuffer = this.predictionBuffer.filter(v => now - v.capturedAt <= 2500);
+      if (!this.predictionBuffer.length) this.resetSmoothingBuffer();
+      if (!d.bbox || !d.key) {
+        if (++this.missedPredictions > 1) this.resetSmoothingBuffer();
+        this.currentDetection = d.bbox ? {...d, key:null, unstable:true, lockProgress:0} : null;
+        this.handleDetectionResult(d.bbox ? {scanning:true,validCount:0} : {noObject:true});
+        return;
+      }
+      const cx = d.bbox.x + d.bbox.width/2, cy = d.bbox.y + d.bbox.height/2;
+      const size = Math.hypot(d.bbox.width,d.bbox.height);
+      const previous = this.lastTargetCenter;
+      const tolerance = previous ? Math.min(0.35, Math.max(0.15, 0.65*Math.max(size,previous.size))) : 0.15;
+      if ((previous && Math.hypot(cx-previous.cx,cy-previous.cy)>tolerance) ||
+          this.predictionBuffer.some(v => v.key !== d.key)) this.resetSmoothingBuffer();
+      this.lastTargetCenter = {cx,cy,size};
+      this.missedPredictions = 0;
+      // Evidence is timed from capture, not response arrival.
+      if (now - capturedAt > 2500) { this.resetSmoothingBuffer(); return; }
+      this.predictionBuffer.push({...d,capturedAt});
+      if (this.predictionBuffer.length > this.bufferSize) this.predictionBuffer.shift();
+      const matches = this.predictionBuffer;
+      const required = matches.some(v => v.confidence < 0.85) ? 3 : 2;
+      const count = matches.length;
+      if (count >= required) {
         if (!this.guardReady || this.videoElement.readyState<2 || this.detectHumanWithMediaPipe()) {this.resetSmoothingBuffer();return;}
-        const matches=this.predictionBuffer.filter(v=>v?.key===d.key);this.currentDetection={...d,confidence:matches.reduce((a,v)=>a+v.confidence,0)/matches.length,lockProgress:1};this.isLocked=true;this.activeAnimalKey=d.key;this.drawDetectionBox(this.currentDetection);this.handleDetectionResult(this.currentDetection);}
-      else{this.currentDetection={...d,key:null,unstable:true,lockProgress:count/this.minConsensus};this.handleDetectionResult({scanning:true,validCount:count});}
+        this.currentDetection = {...d,confidence:matches.reduce((a,v)=>a+v.confidence,0)/count,lockProgress:1};
+        this.isLocked=true;this.activeAnimalKey=d.key;this.drawDetectionBox(this.currentDetection);this.handleDetectionResult(this.currentDetection);
+      } else {
+        this.currentDetection={...d,key:null,unstable:true,lockProgress:count/required};
+        this.handleDetectionResult({scanning:true,validCount:count});
+      }
     }catch(e){if(generation===this.generation)this.reportError(e);}
   }
 
@@ -465,9 +518,23 @@ export class KerasDetector {
     if(this.overlayCanvas.height!==h)this.overlayCanvas.height=h;
     this.ctx.clearRect(0, 0, w, h);
 
-    if (!detection || !detection.bbox) return;
+    if (!detection || !detection.bbox) { this.visualBox = null; return; }
 
-    const { x, y, width, height } = detection.bbox;
+    // Visual interpolation only; never used as evidence for recognition.
+    const now = performance.now();
+    const target = detection.bbox;
+    const previous = this.visualBox;
+    const human = Boolean(detection.isHuman);
+    const unstable = Boolean(detection.unstable);
+    const jump = previous && Math.hypot(target.x + target.width/2 - previous.x - previous.width/2, target.y + target.height/2 - previous.y - previous.height/2);
+    if (!previous || human || !unstable || previous.human !== human || jump > 0.3) {
+      this.visualBox = {...target, human, time: now};
+    } else {
+      const alpha = 1 - Math.exp(-Math.max(0, now - previous.time)/85);
+      this.visualBox = {...previous, human, time: now};
+      for (const k of ['x','y','width','height']) this.visualBox[k] += (target[k]-previous[k])*alpha;
+    }
+    const { x, y, width, height } = this.visualBox;
     const boxX = x * w;
     const boxY = y * h;
     const boxW = width * w;
@@ -512,22 +579,28 @@ export class KerasDetector {
     this.ctx.lineTo(boxX + boxW, boxY + boxH - cornerLen);
     this.ctx.stroke();
 
-    if (!isHuman && isUnstable) {
-      const centerX = boxX + boxW / 2;
-      const centerY = boxY + boxH / 2;
-      const radius = 32;
-
+    if (!isHuman && isUnstable && boxW > 2 && boxH > 2) {
+      const phase = (now % 1800) / 1800;
+      const scanY = boxY + boxH * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2));
+      const band = Math.min(36, boxH * 0.3);
+      this.ctx.save();
       this.ctx.beginPath();
-      this.ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
-      this.ctx.strokeStyle = 'rgba(249, 247, 235, 0.35)';
-      this.ctx.lineWidth = 3;
-      this.ctx.stroke();
-
+      this.ctx.rect(boxX, boxY, boxW, boxH);
+      this.ctx.clip();
+      this.ctx.shadowBlur = 0;
+      const gradient = this.ctx.createLinearGradient(0, scanY-band, 0, scanY+band);
+      gradient.addColorStop(0, 'rgba(168,229,173,0)');
+      gradient.addColorStop(0.5, 'rgba(168,229,173,0.22)');
+      gradient.addColorStop(1, 'rgba(168,229,173,0)');
+      this.ctx.fillStyle = gradient;
+      this.ctx.fillRect(boxX, scanY-band, boxW, band*2);
+      this.ctx.strokeStyle = '#a8e5ad';
+      this.ctx.lineWidth = 2;
       this.ctx.beginPath();
-      this.ctx.arc(centerX, centerY, radius, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * lockProgress);
-      this.ctx.strokeStyle = '#F9F7EB';
-      this.ctx.lineWidth = 4;
+      this.ctx.moveTo(boxX, scanY);
+      this.ctx.lineTo(boxX+boxW, scanY);
       this.ctx.stroke();
+      this.ctx.restore();
     }
 
     if (isHuman && detection.landmarks) {
@@ -575,6 +648,7 @@ export class KerasDetector {
   }
 
   stopCamera() {
+    this.visualBox = null;
     this.generation++;
     this.lastVideoTime=-1; this.lastHuman=null;
     this.isScanning = false;

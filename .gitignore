@@ -11,3 +11,6 @@ data/
 scripts/__pycache__/
 backup-json/
 server.js.backup*
+
+# Local backups
+backup/

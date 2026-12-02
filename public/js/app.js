@@ -5,6 +5,8 @@
  */
 
 import {
+  explorationUIStatus,
+  explorationEndCode,
   getCurrentUser,
   loginWithNesaMate,
   logoutUser,
@@ -102,12 +104,12 @@ class App {
           detail.nesamateReturnUrl || this.nesamateReturnUrl
         );
       }
-      const target = detail.code === 'EXPLORATION_COMPLETED' ? 'completed' : 'timeout';
+      const target = explorationEndCode(detail) === 'EXPLORATION_COMPLETED' ? 'completed' : 'timeout';
       this.showPage(target, this.currentUser);
     });
 
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && this.currentUser && this.exploration?.status === 'active') {
+      if (document.visibilityState === 'visible' && this.currentUser && explorationUIStatus(this.exploration) === 'active') {
         this.syncExplorationWithServer();
       }
     });
@@ -144,7 +146,7 @@ class App {
       return;
     }
 
-    const status = this.exploration?.status;
+    const status = explorationUIStatus(this.exploration);
     if (status === 'expired') {
       this.showPage('timeout', this.initialUser);
     } else if (status === 'completed') {
@@ -288,9 +290,9 @@ class App {
       containerElement: this.leaderboardContainer,
       onScanAgain: () => {
         sounds.playClick();
-        if (this.exploration?.status === 'completed') {
+        if (explorationUIStatus(this.exploration) === 'completed') {
           this.showPage('completed', this.currentUser);
-        } else if (this.exploration?.status === 'expired') {
+        } else if (explorationUIStatus(this.exploration) === 'expired') {
           this.showPage('timeout', this.currentUser);
         } else {
           this.showPage('scanner');
@@ -328,9 +330,9 @@ class App {
         }
         if (!user) {
           this.showPage('auth');
-        } else if (this.exploration?.status === 'expired') {
+        } else if (explorationUIStatus(this.exploration) === 'expired') {
           this.showPage('timeout', user);
-        } else if (this.exploration?.status === 'completed') {
+        } else if (explorationUIStatus(this.exploration) === 'completed') {
           this.showPage('completed', user);
         } else {
           this.showPage('instructions', user);
@@ -359,9 +361,9 @@ class App {
 
     this.btnStartGame.addEventListener('click', () => {
       sounds.playClick();
-      if (this.exploration?.status === 'expired') {
+      if (explorationUIStatus(this.exploration) === 'expired') {
         this.showPage('timeout', this.currentUser);
-      } else if (this.exploration?.status === 'completed') {
+      } else if (explorationUIStatus(this.exploration) === 'completed') {
         this.showPage('completed', this.currentUser);
       } else {
         this.showPage('scanner');
@@ -534,15 +536,15 @@ class App {
 
     this.updateScannerCompletedCards();
 
-    if (exploration.status === 'not_started') {
+    if (explorationUIStatus(exploration) === 'not_started') {
       this.stopTimerLoop();
       this.updateTimerDisplays(600, 'not_started');
-    } else if (exploration.status === 'active') {
+    } else if (explorationUIStatus(exploration) === 'active') {
       this.startTimerLoop(exploration.remainingSeconds);
-    } else if (exploration.status === 'expired') {
+    } else if (explorationUIStatus(exploration) === 'expired') {
       this.stopTimerLoop();
       this.updateTimerDisplays(0, 'expired');
-    } else if (exploration.status === 'completed') {
+    } else if (explorationUIStatus(exploration) === 'completed') {
       this.stopTimerLoop();
       this.updateTimerDisplays(0, 'completed');
     }
@@ -575,7 +577,7 @@ class App {
 
     if (!this.timerSyncInterval) {
       this.timerSyncInterval = setInterval(() => {
-        if (this.currentUser && this.exploration?.status === 'active') {
+        if (this.currentUser && explorationUIStatus(this.exploration) === 'active') {
           this.syncExplorationWithServer();
         }
       }, 20000);
@@ -599,9 +601,9 @@ class App {
       const bundle = await fetchExplorationState();
       if (!bundle?.exploration) return;
       this.applyExplorationState(bundle.exploration, bundle.nesamateSync, bundle.nesamateReturnUrl);
-      if (bundle.exploration.status === 'expired' && this.currentPage !== 'timeout') {
+      if (explorationUIStatus(bundle.exploration) === 'expired' && this.currentPage !== 'timeout') {
         await this.showPage('timeout', this.currentUser);
-      } else if (bundle.exploration.status === 'completed' && this.currentPage !== 'completed') {
+      } else if (explorationUIStatus(bundle.exploration) === 'completed' && this.currentPage !== 'completed') {
         await this.showPage('completed', this.currentUser);
       }
     } catch {
@@ -623,21 +625,21 @@ class App {
       const bundle = await fetchExplorationState();
       if (bundle?.exploration) {
         this.applyExplorationState(bundle.exploration, bundle.nesamateSync, bundle.nesamateReturnUrl);
-        if (bundle.exploration.status === 'active' && bundle.exploration.remainingSeconds > 0) {
+        if (explorationUIStatus(bundle.exploration) === 'active' && bundle.exploration.remainingSeconds > 0) {
           this.startTimerLoop(bundle.exploration.remainingSeconds);
           return;
         }
-        if (bundle.exploration.status === 'completed') {
+        if (explorationUIStatus(bundle.exploration) === 'completed') {
           await this.showPage('completed', this.currentUser);
           return;
         }
       }
       if (this.exploration) {
-        this.exploration.status = 'expired';
+        this.exploration = { ...this.exploration, status: 'expired', completionReason: 'timeout' };
       }
       await this.showPage('timeout', this.currentUser);
     } catch {
-      if (this.exploration) this.exploration.status = 'expired';
+      if (this.exploration) this.exploration = { ...this.exploration, status: 'expired', completionReason: 'timeout' };
       await this.showPage('timeout', this.currentUser);
     } finally {
       this.expiringInFlight = false;
@@ -773,7 +775,7 @@ class App {
 
     if (detection.scanning) {
       if (this.detectionStatusPill) {
-        this.detectionStatusPill.innerHTML = 'Mengenali satwa... Tahan posisi kamera.';
+        this.detectionStatusPill.innerHTML = 'Mengenali satwa... Ikuti pergerakan satwa.';
         this.detectionStatusPill.style.borderColor = '#416644';
         this.detectionStatusPill.style.color = '#2C482E';
       }
@@ -793,7 +795,7 @@ class App {
       }
 
       if (!scanRes.allowed) {
-        const dest = scanRes.exploration?.status === 'completed' ? 'completed' : 'timeout';
+        const dest = explorationUIStatus(scanRes.exploration) === 'completed' ? 'completed' : 'timeout';
         await this.showPage(dest, this.currentUser);
         return;
       }
@@ -854,9 +856,9 @@ class App {
   async onQuizFinished(results) {
     if (results?.backToScanner) {
       sounds.playClick();
-      if (this.exploration?.status === 'completed') {
+      if (explorationUIStatus(this.exploration) === 'completed') {
         await this.showPage('completed', this.currentUser);
-      } else if (this.exploration?.status === 'expired') {
+      } else if (explorationUIStatus(this.exploration) === 'expired') {
         await this.showPage('timeout', this.currentUser);
       } else {
         await this.showPage('scanner');
@@ -872,9 +874,9 @@ class App {
       this.applyExplorationState(user.exploration, user.nesamateSync, user.nesamateReturnUrl);
     }
 
-    if (this.exploration?.status === 'completed' || results?.result?.missionCompleted) {
+    if (explorationUIStatus(this.exploration) === 'completed' || (explorationUIStatus(this.exploration) !== 'expired' && results?.result?.missionCompleted)) {
       await this.showPage('completed', user);
-    } else if (this.exploration?.status === 'expired') {
+    } else if (explorationUIStatus(this.exploration) === 'expired') {
       await this.showPage('timeout', user);
     } else {
       await this.showPage('leaderboard', user);
@@ -999,7 +1001,7 @@ class App {
     }
 
     // Lock terminal states so refresh or back-navigation never restarts ended sessions
-    const expStatus = this.exploration?.status;
+    const expStatus = explorationUIStatus(this.exploration);
     if (!['welcome', 'auth'].includes(pageName)) {
       if (expStatus === 'expired') {
         pageName = 'timeout';

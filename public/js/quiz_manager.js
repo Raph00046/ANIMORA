@@ -5,6 +5,7 @@
  * - Fallbacks to verified local scientific bank if offline
  */
 
+import { explorationEndCode } from './db.js';
 import { ANIMALS } from './animals_data.js';
 
 import { sounds } from './audio_fx.js';
@@ -51,8 +52,8 @@ export class QuizManager {
       const response = await fetch('/api/quiz/generate',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({animalKey,count:2}),signal:AbortSignal.timeout(15000)});
       if(response.status===401){window.dispatchEvent(new Event('animora-session-expired'));return;}
       const data=await response.json();
-      if(response.status===409 && (data.code==='EXPLORATION_EXPIRED' || data.code==='EXPLORATION_COMPLETED')){
-        window.dispatchEvent(new CustomEvent('animora-exploration-ended',{detail:data}));
+      if(response.status===409 && (['EXPLORATION_EXPIRED', 'EXPLORATION_COMPLETED'].includes(explorationEndCode(data)))){
+        window.dispatchEvent(new CustomEvent('animora-exploration-ended',{detail:{...data, code:explorationEndCode(data)}}));
         return;
       }
       if(!response.ok||!data.sessionId||data.questions?.length!==2)throw new Error(data.error||'Kuis tidak tersedia');
@@ -175,8 +176,8 @@ export class QuizManager {
       const response=await fetch('/api/quiz/answer',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:this.sessionId,questionIndex:this.currentQuestionIndex,selectedOption:this.selectedOption}),signal:AbortSignal.timeout(15000)});
       if(response.status===401){window.dispatchEvent(new Event('animora-session-expired'));return;}
       result=await response.json();
-      if(response.status===409 && (result.code==='EXPLORATION_EXPIRED' || result.code==='EXPLORATION_COMPLETED')){
-        window.dispatchEvent(new CustomEvent('animora-exploration-ended',{detail:result}));
+      if(response.status===409 && (['EXPLORATION_EXPIRED', 'EXPLORATION_COMPLETED'].includes(explorationEndCode(result)))){
+        window.dispatchEvent(new CustomEvent('animora-exploration-ended',{detail:{...result, code:explorationEndCode(result)}}));
         return;
       }
       if(!response.ok)throw new Error(result.error||'Validasi gagal');
