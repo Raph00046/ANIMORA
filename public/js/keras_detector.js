@@ -200,11 +200,51 @@ export class KerasDetector {
   /**
    * Start camera stream
    */
+  // Only switch when the browser explicitly identifies a rear main lens.
+  async openPreferredCamera(constraints, generation) {
+    const media = navigator.mediaDevices;
+    let stream = await media.getUserMedia(constraints);
+    const stop = s => s.getTracks().forEach(t => t.stop());
+    if (generation !== this.generation) { stop(stream); return null; }
+    if (this.facingMode !== 'environment') return stream;
+    let devices = [];
+    try { devices = (await media.enumerateDevices()).filter(d => d.kind === 'videoinput'); }
+    catch { return stream; }
+    if (generation !== this.generation) { stop(stream); return null; }
+    const isMain = label => /\b(back|rear|environment|world)\b/i.test(label) &&
+      /\b(main|primary|standard|1x|1×)\b/i.test(label) &&
+      !/ultra|tele|macro|depth|front|selfie/i.test(label);
+    const track = stream.getVideoTracks()[0];
+    const currentId = track.getSettings?.().deviceId;
+    const candidates = devices.filter(d => d.deviceId && isMain(d.label));
+    const preferred = candidates.length === 1 ? candidates[0] : null;
+    console.info('[CAMERA_SELECTION]', {
+      available: devices.map(d => d.label || 'Unknown camera'),
+      initial: track.label, preferred: preferred?.label || null
+    });
+    if (!preferred || preferred.deviceId === currentId || isMain(track.label)) return stream;
+    // Android may require releasing the first camera before opening another.
+    stop(stream);
+    try {
+      stream = await media.getUserMedia({audio:false, video:{
+        ...constraints.video, deviceId:{exact:preferred.deviceId}
+      }});
+    } catch (error) {
+      if (generation !== this.generation) return null;
+      console.warn('Main camera unavailable; using browser default:', error.message);
+      stream = await media.getUserMedia(constraints);
+    }
+    if (generation !== this.generation) { stop(stream); return null; }
+    return stream;
+  }
+
   async startCamera() {
     this.stopCamera();
     this.resumeScanning();
     const generation = this.generation;
     this.hasHardwareZoom=false; this.minZoom=1; this.maxZoom=3;
+    this.zoomLevel=1;
+    this.applyCSSZoom(1);
     this.initPromise=this.initModels();
     if (!this.guardPromise) this.guardPromise=this.initFaceLandmarker();
 
@@ -219,7 +259,8 @@ export class KerasDetector {
         audio: false
       };
 
-      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      const stream = await this.openPreferredCamera(constraints, generation);
+      if (!stream) return false;
       if(generation!==this.generation){stream.getTracks().forEach(t=>t.stop());return false;}
       this.stream=stream;
       this.videoElement.srcObject = this.stream;
@@ -234,24 +275,33 @@ export class KerasDetector {
           catch (error) { console.warn('Continuous autofocus unavailable:', error.message); }
           if (generation !== this.generation) return false;
         }
-        if ('zoom' in capabilities) {
+        if (capabilities.zoom && Number.isFinite(capabilities.zoom.min) && Number.isFinite(capabilities.zoom.max)) {
           this.hasHardwareZoom = true;
           this.minZoom = capabilities.zoom.min || 1.0;
           this.maxZoom = Math.min(capabilities.zoom.max || 3.0, 4.0);
         }
       }
 
+      this.zoomLevel = Math.max(this.minZoom, Math.min(this.maxZoom, 1));
+      if (this.hasHardwareZoom) {
+        try { await this.videoTrack.applyConstraints({advanced:[{zoom:this.zoomLevel}]}); }
+        catch (error) { console.warn('Initial hardware zoom unavailable:', error.message); }
+        if (generation !== this.generation) return false;
+      }
       console.info('[CAMERA_SETTINGS]', {
+        label: this.videoTrack?.label,
+        facingMode: this.videoTrack?.getSettings?.().facingMode,
+        zoom: this.videoTrack?.getSettings?.().zoom,
         width: this.videoElement.videoWidth,
         height: this.videoElement.videoHeight,
         frameRate: this.videoTrack?.getSettings?.().frameRate,
         focusMode: this.videoTrack?.getSettings?.().focusMode
       });
       this.isScanning = true;
-      this.applyZoom(this.zoomLevel);
       this.scanLoop();
       return true;
     } catch (err) {
+      if (generation === this.generation) this.stopCamera();
       console.warn('Camera access failed:', err);
       return false;
     }
