@@ -37,7 +37,7 @@ export class KerasDetector {
     this.lastTargetCenter = null;
     this.missedPredictions = 0;
 
-    this.confidenceThreshold = 0.8;
+    this.confidenceThreshold = 0.7;
     this.generation = 0;
     this.nextRequestAt = 0;
     this.guardReady = false;
@@ -171,7 +171,7 @@ export class KerasDetector {
     console.info('[SCAN_TIMING]', {roundtrip_ms:Math.round(performance.now()-requestStart),...d.timing,gpu_pipeline_ms:d.total_ms,queue_ms:d.queue_ms,detected:d.detected,predicted_label:d.predicted_label,confidence:d.confidence,accepted:d.accepted,source_width:width,source_height:height,input_width:canvas.width,input_height:canvas.height,image_kb:Math.round(imageBytes/1024),jpeg_quality:Math.round(quality*100),encode_ms});
     const b = d.bbox;
     const bbox = b && d.image_width>0 && d.image_height>0 ? {x:b.x1/d.image_width,y:b.y1/d.image_height,width:(b.x2-b.x1)/d.image_width,height:(b.y2-b.y1)/d.image_height} : null;
-    const key = d.accepted && d.confidence>=0.8 && ANIMALS[d.animalKey] ? d.animalKey : null;
+    const key = d.accepted && d.confidence>=this.confidenceThreshold && ANIMALS[d.animalKey] ? d.animalKey : null;
     return {bbox,key,name:key?ANIMALS[key].name:'Satwa Terdeteksi',confidence:d.confidence,yoloConfidence:d.detection_confidence,isHuman:false,engine:'YOLOv8n + EfficientNetB0 (Server)'};
   }
 
@@ -357,7 +357,7 @@ export class KerasDetector {
   }
 
   /**
-   * Scan uploaded photo using YOLOv8n -> Crop (+10%) -> EfficientNetB0 (>= 80%)
+   * Scan uploaded photo using YOLOv8n -> Crop (+10%) -> EfficientNetB0 (>= 70%)
    */
   async scanUploadedFile(file) {
     if (this.uploading) return null;

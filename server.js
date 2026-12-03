@@ -824,7 +824,7 @@ async function handleFastAPIPredict(req, res) {
     if (!upstream.ok) return res.status(503).json({error:'Layanan AI tidak tersedia.'});
     const data = await upstream.json();
     if (data.status !== 'success' || typeof data.detected !== 'boolean' || typeof data.accepted !== 'boolean') return res.status(502).json({error:'Respons AI tidak valid.'});
-    const accepted = data.detected && data.accepted && Object.hasOwn(CLASS_MAP,data.label) && Number.isFinite(data.confidence) && data.confidence >= 0.8 && data.confidence <= 1;
+    const accepted = data.detected && data.accepted && Object.hasOwn(CLASS_MAP,data.label) && Number.isFinite(data.confidence) && data.confidence >= 0.7 && data.confidence <= 1;
     const timing = {auth_ms:Math.round(req.scanTiming.gate),rate_ms:0,validation_ms:Math.round(req.scanTiming.gate),validation_mode:"combined_rpc",upstream_ms:Math.round(performance.now()-upstreamStart),proxy_ms:Math.round(performance.now()-req.scanTiming.start)};
     console.info('[SCAN_TIMING]', JSON.stringify({...timing,gpu_pipeline_ms:data.total_ms,accepted}));
     return res.json({...data, timing, available:true, accepted, label:accepted ? data.label : 'unknown', animalKey:accepted ? CLASS_MAP[data.label] : null});
