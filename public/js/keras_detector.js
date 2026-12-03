@@ -32,6 +32,8 @@ export class KerasDetector {
     this.predictionBuffer = [];
     this.bufferSize = 3;
     this.minConsensus = 2;
+    this.consensusExpiryMs = 5000;
+    this.visualHoldMs = 700;
     this.lastTargetCenter = null;
     this.missedPredictions = 0;
 
@@ -159,9 +161,14 @@ export class KerasDetector {
     }
     const encode_ms = Math.round(performance.now()-requestStart);
     const res = await fetch('/api/scanner/predict', {method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({imageBase64}),signal:AbortSignal.timeout(20000)});
-    if (!res.ok) { const e = new Error('AI request gagal'); e.status=res.status; throw e; }
+    if (!res.ok) {
+      const e = new Error('AI request gagal'); e.status=res.status;
+      e.retryAfter = res.headers.get('Retry-After');
+      if (res.status === 429) console.warn('[SCAN_BUSY]', {retryAfter:e.retryAfter, response:await res.text().catch(()=> '')});
+      throw e;
+    }
     const d = await res.json();
-    console.info('[SCAN_TIMING]', {roundtrip_ms:Math.round(performance.now()-requestStart),...d.timing,gpu_pipeline_ms:d.total_ms,accepted:d.accepted,source_width:width,source_height:height,input_width:canvas.width,input_height:canvas.height,image_kb:Math.round(imageBytes/1024),jpeg_quality:Math.round(quality*100),encode_ms});
+    console.info('[SCAN_TIMING]', {roundtrip_ms:Math.round(performance.now()-requestStart),...d.timing,gpu_pipeline_ms:d.total_ms,queue_ms:d.queue_ms,detected:d.detected,predicted_label:d.predicted_label,confidence:d.confidence,accepted:d.accepted,source_width:width,source_height:height,input_width:canvas.width,input_height:canvas.height,image_kb:Math.round(imageBytes/1024),jpeg_quality:Math.round(quality*100),encode_ms});
     const b = d.bbox;
     const bbox = b && d.image_width>0 && d.image_height>0 ? {x:b.x1/d.image_width,y:b.y1/d.image_height,width:(b.x2-b.x1)/d.image_width,height:(b.y2-b.y1)/d.image_height} : null;
     const key = d.accepted && d.confidence>=0.8 && ANIMALS[d.animalKey] ? d.animalKey : null;
@@ -169,6 +176,17 @@ export class KerasDetector {
   }
 
   reportError(e) {
+    if (e.status === 429) {
+      const now = performance.now();
+      this.predictionBuffer = this.predictionBuffer.filter(v => now - v.capturedAt <= this.consensusExpiryMs);
+      if (!this.predictionBuffer.length) this.resetSmoothingBuffer();
+      const seconds = Number(e.retryAfter);
+      const delay = e.retryAfter && Number.isFinite(seconds) && seconds >= 0 ? Math.max(400, seconds * 1000) : 1000;
+      this.nextRequestAt = now + delay + Math.random()*350;
+      this.currentDetection = null;
+      this.handleDetectionResult({modelError:'Pemindai sedang sibuk. Mencoba kembali...'});
+      return;
+    }
     this.resetSmoothingBuffer(); this.currentDetection=null;
     this.nextRequestAt=performance.now()+2000;
     if(e.status===401) { this.stopCamera(); window.dispatchEvent(new Event('animora-session-expired')); }
@@ -475,11 +493,13 @@ export class KerasDetector {
       if(generation!==this.generation || !this.isScanning || this.isLocked)return;
       if(this.modelState!=='ready'){this.modelState='ready';this.onModelStatusChange({mode:'ready',label:'Pemindai siap',detail:'Siap mengenali satwa'});}
       const now = performance.now();
-      this.predictionBuffer = this.predictionBuffer.filter(v => now - v.capturedAt <= 2500);
+      this.predictionBuffer = this.predictionBuffer.filter(v => now - v.capturedAt <= this.consensusExpiryMs);
       if (!this.predictionBuffer.length) this.resetSmoothingBuffer();
       if (!d.bbox || !d.key) {
         if (++this.missedPredictions > 1) this.resetSmoothingBuffer();
-        this.currentDetection = d.bbox ? {...d, key:null, unstable:true, lockProgress:0} : null;
+        this.currentDetection = d.bbox ? {...d, key:null, unstable:true, lockProgress:0, visualAt:now} :
+          (this.currentDetection?.bbox && !this.currentDetection.isHuman && now - (this.currentDetection.visualAt ?? -Infinity) <= this.visualHoldMs
+            ? {...this.currentDetection,key:null,unstable:true,lockProgress:0,visualOnly:true} : null);
         this.handleDetectionResult(d.bbox ? {scanning:true,validCount:0} : {noObject:true});
         return;
       }
@@ -492,7 +512,7 @@ export class KerasDetector {
       this.lastTargetCenter = {cx,cy,size};
       this.missedPredictions = 0;
       // Evidence is timed from capture, not response arrival.
-      if (now - capturedAt > 2500) { this.resetSmoothingBuffer(); return; }
+      if (now - capturedAt > this.consensusExpiryMs) { this.resetSmoothingBuffer(); this.currentDetection=null; return; }
       this.predictionBuffer.push({...d,capturedAt});
       if (this.predictionBuffer.length > this.bufferSize) this.predictionBuffer.shift();
       const matches = this.predictionBuffer;
@@ -503,7 +523,7 @@ export class KerasDetector {
         this.currentDetection = {...d,confidence:matches.reduce((a,v)=>a+v.confidence,0)/count,lockProgress:1};
         this.isLocked=true;this.activeAnimalKey=d.key;this.drawDetectionBox(this.currentDetection);this.handleDetectionResult(this.currentDetection);
       } else {
-        this.currentDetection={...d,key:null,unstable:true,lockProgress:count/required};
+        this.currentDetection={...d,key:null,unstable:true,lockProgress:count/required,visualAt:now};
         this.handleDetectionResult({scanning:true,validCount:count});
       }
     }catch(e){if(generation===this.generation)this.reportError(e);}
@@ -568,7 +588,7 @@ export class KerasDetector {
     if(this.overlayCanvas.height!==h)this.overlayCanvas.height=h;
     this.ctx.clearRect(0, 0, w, h);
 
-    if (!detection || !detection.bbox) { this.visualBox = null; return; }
+    if (!detection || !detection.bbox || (detection.visualOnly && performance.now() - detection.visualAt > this.visualHoldMs)) { this.visualBox = null; return; }
 
     // Visual interpolation only; never used as evidence for recognition.
     const now = performance.now();
