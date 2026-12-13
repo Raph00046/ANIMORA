@@ -57,6 +57,16 @@ export class KerasDetector {
 
     this.initPromise = null;
 
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden || !this.isScanning || this.isLocked || this.uploading) return;
+      this.generation++;
+      this.resetSmoothingBuffer();
+      this.currentDetection = null;
+      this.lastVideoTime = -1;
+      this.lastHuman = null;
+      this.drawDetectionBox(null);
+    });
+
     // Tap/Click on canvas only works when a stable or locked detection exists; never forces unstable guess
     if (this.overlayCanvas) {
       this.overlayCanvas.style.pointerEvents = 'auto';
@@ -471,7 +481,7 @@ export class KerasDetector {
   scanLoop() {
     if(!this.isScanning)return;
     this.animFrameId=requestAnimationFrame(()=>this.scanLoop());
-    if(this.uploading || this.videoElement.readyState<2)return;
+    if(document.hidden || this.uploading || this.videoElement.readyState<2)return;
     if(this.isLocked)return;
     if(!this.guardReady){this.handleDetectionResult({modelError:'Pemindai sedang disiapkan atau tidak tersedia.'});return;}
     const now=performance.now();
@@ -492,7 +502,7 @@ export class KerasDetector {
     try{
       const capturedAt = performance.now();
       const d=await this.predict(this.videoElement);
-      if(generation!==this.generation || !this.isScanning || this.isLocked)return;
+      if(document.hidden || generation!==this.generation || !this.isScanning || this.isLocked)return;
       if(this.modelState!=='ready'){this.modelState='ready';this.onModelStatusChange({mode:'ready',label:'Pemindai siap',detail:'Siap mengenali satwa'});}
       const now = performance.now();
       this.predictionBuffer = this.predictionBuffer.filter(v => now - v.capturedAt <= this.consensusExpiryMs);
@@ -740,6 +750,8 @@ export class KerasDetector {
   stopCamera() {
     this.updateAnimalProgress(0, 'Mencari satwa...');
     this.visualBox = null;
+    this.resetSmoothingBuffer();
+    this.currentDetection = null;
     this.generation++;
     this.lastVideoTime=-1; this.lastHuman=null;
     this.isScanning = false;
@@ -752,5 +764,9 @@ export class KerasDetector {
       this.stream.getTracks().forEach((track) => track.stop());
       this.stream = null;
     }
+    this.videoTrack = null;
+    this.hasHardwareZoom = false;
+    if (this.videoElement) this.videoElement.srcObject = null;
+    this.drawDetectionBox(null);
   }
 }
