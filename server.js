@@ -152,11 +152,13 @@ async function readOfficialQuestStatus(req,res,next) {
   req.officialQuestStatus=null;
   req.officialQuestStatusAvailable=false;
   if (req.auth.profile.auth_provider === 'test') return next();
+  const officialStart = performance.now();
   try {
     req.officialQuestStatus=await getNesaMateStatus(req.auth.visitorId);
     req.officialQuestStatusAvailable=true;
     reconcile(req);
   } catch(error) { console.warn('[NESAMATE] Status unavailable:',error.name); }
+  res.append('Server-Timing', `nesamate_status;dur=${(performance.now()-officialStart).toFixed(1)}`);
   return next();
 }
 function officialStatusPayload(req) {
@@ -708,7 +710,9 @@ async function handleFastAPIPredict(req, res) {
 app.post(['/api/scanner/predict', '/api/keras/predict'],
   (req,res,next)=>{req.scanTiming={start:performance.now()};next();},
   (req,res,next)=>validateScannerRequest(req,res,next,testEnabled()),
-  loadState, readOfficialQuestStatus, requireQuestPermission, scannerGate('animal'), handleFastAPIPredict);
+  // Inference only: authenticated, rate-limited, encrypted state.
+  // Official status remains mandatory on Quest mutations (scan, quiz, mode, sync).
+  loadState, scannerGate('animal'), handleFastAPIPredict);
 
 async function handleOCR(req, res) {
   const input = req.body?.imageBase64;

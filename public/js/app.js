@@ -1008,7 +1008,9 @@ class App {
     }
 
     sounds.playSuccess();
-    const user = await getCurrentUser();
+    // Quiz answers already return the authoritative state bundle.
+    const terminal = ['completed', 'expired'].includes(explorationUIStatus(this.exploration)) || results?.result?.missionCompleted;
+    const user = terminal || !this.currentUser || !results?.result ? await getCurrentUser() : this.currentUser;
     this.currentUser = user;
     this.updateNavbarUser(user);
     if (user?.exploration) {
@@ -1151,7 +1153,7 @@ class App {
   }
 
   async showPage(pageName, verifiedUser = undefined) {
-    if (!['welcome', 'auth'].includes(pageName) && !(verifiedUser === undefined ? await getCurrentUser() : verifiedUser)) {
+    if (!['welcome', 'auth'].includes(pageName) && !(verifiedUser === undefined ? this.currentUser : verifiedUser)) {
       pageName = 'auth';
       this.updateNavbarUser(null);
     }
@@ -1172,7 +1174,7 @@ class App {
       }
       else if (pageName === 'mode' && this.questNavigationLocked()) pageName = 'scanner';
       else if (
-        this.exploration.gameMode === 'explore' &&
+        this.exploration?.gameMode === 'explore' &&
         pageName === 'quiz'
       ) {
         pageName = 'scanner';
