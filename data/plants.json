@@ -1,0 +1,116 @@
+[
+  {
+    "key": "kelapa_gading",
+    "name": "Kelapa Gading",
+    "latin": "Cocos nucifera var. eburnea",
+    "image": "/assets/plants/kelapa_gading.png"
+  },
+  {
+    "key": "jeruk",
+    "name": "Jeruk",
+    "latin": "Citrus reticulata",
+    "family": "Rutaceae",
+    "origin": "Asia Tenggara",
+    "description": "Jeruk mandarin memiliki buah bersegmen dan daun yang mengandung minyak aromatik.",
+    "image": "/assets/plants/jeruk.png"
+  },
+  {
+    "key": "pulai",
+    "name": "Pulai",
+    "latin": "Alstonia scholaris",
+    "family": "Apocynaceae",
+    "origin": "Asia Selatan",
+    "description": "Pulai merupakan pohon hijau sepanjang tahun dengan daun yang tersusun berkarang dan getah berwarna putih.",
+    "image": "/assets/plants/pulai.png"
+  },
+  {
+    "key": "asam_belanda",
+    "name": "Asam Belanda",
+    "latin": "Pithecellobium dulce",
+    "image": "/assets/plants/asam_belanda.png"
+  },
+  {
+    "key": "tabebuya_putih",
+    "name": "Tabebuya Putih",
+    "latin": "Handroanthus roseo-albus",
+    "image": "/assets/plants/tabebuya_putih.png"
+  },
+  {
+    "key": "mahoni",
+    "name": "Mahoni",
+    "latin": "Swietenia mahagoni",
+    "image": "/assets/plants/mahoni.png"
+  },
+  {
+    "key": "mangga_manalagi",
+    "name": "Mangga Manalagi",
+    "latin": "Mangifera indica",
+    "image": "/assets/plants/mangga_manalagi.png"
+  },
+  {
+    "key": "bambu_kuning",
+    "name": "Bambu Kuning",
+    "latin": "Bambusa vulgaris",
+    "image": "/assets/plants/bambu_kuning.png"
+  },
+  {
+    "key": "cempedak",
+    "name": "Cempedak",
+    "latin": "Artocarpus integer",
+    "image": "/assets/plants/cempedak.png"
+  },
+  {
+    "key": "trembesi",
+    "name": "Trembesi",
+    "latin": "Samanea saman",
+    "image": "/assets/plants/trembesi.png"
+  },
+  {
+    "key": "tabebuya_kuning",
+    "name": "Tabebuya Kuning",
+    "latin": "Handroanthus chrysanthus",
+    "image": "/assets/plants/tabebuya_kuning.png"
+  },
+  {
+    "key": "beringin",
+    "name": "Beringin",
+    "latin": "Ficus benjamina",
+    "image": "/assets/plants/beringin.png"
+  },
+  {
+    "key": "bintaro",
+    "name": "Bintaro",
+    "latin": "Cerbera manghas",
+    "image": "/assets/plants/bintaro.png"
+  },
+  {
+    "key": "cemara",
+    "name": "Cemara",
+    "latin": "Casuarina equisetifolia",
+    "image": "/assets/plants/cemara.png"
+  },
+  {
+    "key": "murbei",
+    "name": "Murbei",
+    "latin": "Morus alba",
+    "image": "/assets/plants/murbei.png"
+  },
+  {
+    "key": "melati_tempel",
+    "name": "Melati Tempel",
+    "latin": "Radermachera amoena",
+    "image": "/assets/plants/melati_tempel.png"
+  },
+  {
+    "key": "randu",
+    "name": "Randu",
+    "latin": "Ceiba pentandra",
+    "image": "/assets/plants/randu.png"
+  },
+  {
+    "key": "glodok_tiang",
+    "name": "Glodok Tiang",
+    "latin": "Polyalthia longifolia",
+    "image": "/assets/plants/glodok_tiang.png"
+  }
+]
