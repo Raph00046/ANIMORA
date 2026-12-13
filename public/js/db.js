@@ -22,6 +22,14 @@ export function explorationEndCode(data) {
 let activeId = null;
 let stateToken = null;
 let pending = Promise.resolve();
+let queuedStateRequests = 0;
+export function isStateQueueBusy() { return queuedStateRequests > 0; }
+function enqueueStateRequest(run) {
+  queuedStateRequests++;
+  const task = pending.then(run, run).finally(() => { queuedStateRequests--; });
+  pending = task.catch(() => {});
+  return task;
+}
 const storageKey = id => `animora:v1:state:${id}`;
 function activate(id) {
   activeId = String(id);
@@ -44,9 +52,7 @@ export function stateFetch(url, options = {}) {
     return response;
   };
   if (/^\/api\/(scanner|keras|ocr)\//.test(url)) return run();
-  const task = pending.then(run, run);
-  pending = task.catch(() => {});
-  return task;
+  return enqueueStateRequest(run);
 }
 
 function clearLocalSession(){for(const key of ['active_user_id','active_user_name','active_user_email'])localStorage.removeItem(key);}
@@ -95,9 +101,7 @@ export async function getCurrentUser(){
       return data.user;
     } catch { return null; }
   };
-  const task = pending.then(run,run);
-  pending = task.catch(()=>{});
-  return task;
+  return enqueueStateRequest(run);
 }
 export async function addPoints(){throw new Error('Poin hanya dihitung oleh server kuis.');}
 export async function getLeaderboard(){

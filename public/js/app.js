@@ -11,6 +11,7 @@ import {
   loginWithNesaMate,
   logoutUser,
   fetchExplorationState,
+  isStateQueueBusy,
   recordAnimalScan,
   selectGameMode,
   syncCompletedToNesaMate
@@ -58,6 +59,7 @@ class App {
     this.expiringInFlight = false;
     this.scanRecordingInFlight = false;
     this.syncInFlight = false;
+    this.periodicSyncInFlight = false;
 
     // Subsystem Managers
     this.scannerDetector = null;
@@ -704,7 +706,7 @@ class App {
     if (!this.timerSyncInterval) {
       this.timerSyncInterval = setInterval(() => {
         if (this.currentUser && explorationUIStatus(this.exploration) === 'active') {
-          this.syncExplorationWithServer();
+          if (this.currentPage !== 'quiz') this.syncExplorationWithServer();
         }
       }, 20000);
     }
@@ -723,6 +725,10 @@ class App {
   }
 
   async syncExplorationWithServer() {
+    // Best-effort polling only. Mandatory expiry and mutation requests stay serialized.
+    if (this.periodicSyncInFlight || this.expiringInFlight ||
+        this.scanRecordingInFlight || isStateQueueBusy()) return;
+    this.periodicSyncInFlight = true;
     try {
       const bundle = await fetchExplorationState();
       if (!bundle?.exploration) return;
@@ -734,6 +740,8 @@ class App {
       }
     } catch {
       /* keep local monotonic countdown on transient network error */
+    } finally {
+      this.periodicSyncInFlight = false;
     }
   }
 
