@@ -46,12 +46,11 @@ function getSessionDuration() {
     return days * 24 * 60 * 60 * 1000;
 }
 
-function isTestEnabled() {
-    return (
-        process.env.NODE_ENV !== 'production' &&
-        process.env.VERCEL !== '1' &&
-        process.env.ANIMORA_TEST_MODE === 'true'
-    );
+export function isTestEnabled() {
+    const production = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+    return process.env.ANIMORA_TEST_MODE === 'true' &&
+        /^[a-f0-9]{64}$/.test(process.env.ANIMORA_TEST_PASSWORD || '') &&
+        (!production || process.env.ANIMORA_PRODUCTION_TEST_MODE === 'true');
 }
 
 // ==========================================
@@ -215,7 +214,7 @@ export async function createSession(identity, res) {
     }
 
     const now = Date.now();
-    const expiresAt = now + getSessionDuration();
+    const expiresAt = now + (isTest ? Math.min(getSessionDuration(), 60 * 60 * 1000) : getSessionDuration());
 
     const payload = {
         version: 1,

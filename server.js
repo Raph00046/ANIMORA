@@ -6,7 +6,7 @@ import crypto from 'crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'url';
 import * as quest from './middleware/quest.js';
-import { requireAuth, revokeSession, createSession, validateScannerRequest, limitAI } from './middleware/auth.js';
+import { requireAuth, revokeSession, createSession, validateScannerRequest, limitAI, isTestEnabled } from './middleware/auth.js';
 import {
   nesamateLogin,
   getNesaMateBootstrap,
@@ -47,15 +47,11 @@ app.use('/api', (req, res, next) => {
 app.use(express.json({ limit: '4mb' }));
 
 // Temporary test access: a separate non-admin account, disabled by default.
-const TEST_USER_ID = 'animora_internal_tester_v1';
-function testEnabled() {
-  return process.env.NODE_ENV !== 'production' && !process.env.VERCEL && process.env.ANIMORA_TEST_MODE === 'true' &&
-    /^[a-f0-9]{64}$/.test(process.env.ANIMORA_TEST_PASSWORD || '');
-}
+const testEnabled = isTestEnabled;
 function testPage(res, status = 200, message = '') {
   res.set({'Cache-Control':'no-store','Referrer-Policy':'same-origin',
     'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"});
-  return res.status(status).type('html').send(`<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ANIMORA Testing</title><style>body{font:16px system-ui;background:#e2e3dd;color:#1e3120;display:grid;place-items:center;min-height:95vh;margin:0}main{background:#faf8ed;padding:28px;border-radius:20px;width:min(340px,80vw)}input,button{box-sizing:border-box;width:100%;padding:12px;margin-top:12px;border-radius:8px}button{background:#416644;color:white;border:0}a{color:#416644}</style><main><h1>ANIMORA Testing</h1><p>Akses khusus pengujian internal.</p><p role="alert">${message}</p><form method="post" action="/api/auth/test"><label for="password">Password testing</label><input id="password" name="password" type="password" required maxlength="64" autocomplete="current-password"><button>Masuk testing</button></form><p><a href="/">Kembali ke ANIMORA</a></p></main></html>`);
+  return res.status(status).type('html').send(`<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ANIMORA Testing</title><style>body{font:16px system-ui;background:#e2e3dd;color:#1e3120;display:grid;place-items:center;min-height:95vh;margin:0}main{background:#faf8ed;padding:28px;border-radius:20px;width:min(340px,80vw)}input,button{box-sizing:border-box;width:100%;padding:12px;margin-top:12px;border-radius:8px}button{background:#416644;color:white;border:0}a{color:#416644}</style><main><h1>ANIMORA Testing</h1><p>Akses khusus pengujian internal.</p><p role="alert">${message}</p><form method="post" action="/api/auth/test"><label for="password">Password testing</label><input id="password" name="password" type="password" required maxlength="64" autocomplete="current-password"><button>Masuk testing</button></form><p><a href="/api/auth/test/reset">Reset Quest tester</a></p><p><a href="/">Kembali ke ANIMORA</a></p></main></html>`);
 }
 app.get('/api/auth/test', (req,res) => testEnabled() ? testPage(res) : res.sendStatus(404));
 app.post('/api/auth/test', express.urlencoded({extended:false,limit:'2kb'}), async (req,res) => {
@@ -72,6 +68,31 @@ app.post('/api/auth/test', express.urlencoded({extended:false,limit:'2kb'}), asy
   }
 });
 
+
+// Tester reset: only a verified tester session may reset its own encrypted state.
+function requireTester(req,res,next) {
+  if (!testEnabled() || req.auth.profile.auth_provider !== 'test' || req.auth.visitorId !== null)
+    return res.sendStatus(403);
+  return next();
+}
+app.get('/api/auth/test/reset', requireAuth, requireTester, (req,res) => {
+  const nonce = crypto.randomBytes(24).toString('base64');
+  res.set('Content-Security-Policy', `default-src 'none'; script-src 'self' 'nonce-${nonce}'; connect-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'`);
+  res.type('html').send(`<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Reset Quest Tester</title><main style="max-width:420px;margin:40px auto;padding:20px;font:16px system-ui"><h1>Reset Quest Tester</h1><p>Quest, skor dan timer akan direset. Koleksi Explore tetap tersimpan. Tutup tab ANIMORA lain sebelum reset.</p><button id="reset">Reset Quest</button><p id="status" role="status"></p><a href="/">Kembali ke ANIMORA</a></main><script type="module" nonce="${nonce}">
+  import {getCurrentUser,stateFetch} from '/js/db.js';
+  const button=document.getElementById('reset'), status=document.getElementById('status');
+  button.addEventListener('click',async()=>{
+    if(!confirm('Reset Quest tester sekarang?')) return;
+    button.disabled=true;
+    try {
+      const user=await getCurrentUser();
+      if(user?.authProvider!=='test') throw new Error('Sesi tester tidak valid.');
+      const response=await stateFetch('/api/auth/test/reset',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',signal:AbortSignal.timeout(10000)});
+      if(!response.ok) throw new Error('Reset gagal.');
+      location.replace('/');
+    } catch(e) {status.textContent=e.message;button.disabled=false;}
+  });</script></html>`);
+});
 
 // Static frontend and Three.js browser modules.
 const publicDir = path.join(__dirname, 'public');
@@ -618,6 +639,11 @@ app.post('/api/auth/nesamate', nesamateLogin);
 app.post(['/api/auth/register','/api/auth/login','/api/auth/google'], (req,res) =>
   res.status(410).json({error:'Silakan masuk melalui aplikasi NesaMate'}));
 
+app.post('/api/auth/test/reset', requireAuth, requireTester, loadState, (req,res)=>{
+  req.gameState.quest = quest.createInitialState(req.auth.userId).quest;
+  req.gameState.gameMode = null;
+  res.json({success:true,...bundle(req)});
+});
 app.get('/api/auth/me', requireAuth, loadState, readOfficialQuestStatus, async (req,res)=>{
   try { if(matchesOfficial(req.gameState,req.officialQuestStatus) && !req.officialQuestStatus.has_completed) await syncQuest(req); } catch(e) { console.warn('[NESAMATE] Refresh sync failed',e.name); }
   const b=bundle(req);
@@ -823,6 +849,7 @@ app.post('/api/users/update-points', requireAuth, (req, res) => {
 
 // Global leaderboard and admin reporting require an authoritative NesaMate source.
 app.get('/api/users/all', requireAuth, async (req,res) => {
+  if (req.auth.profile.auth_provider === 'test') return res.json({users:[]});
   res.set('Cache-Control','no-store');
   try {
     const {supabase_url, supabase_anon_key: anon_key} = await getNesaMateBootstrap();
