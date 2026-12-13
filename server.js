@@ -882,7 +882,24 @@ app.get('/api/users/all', requireAuth, async (req,res) => {
       const id = Number(row.visitor_id);
       if (!Number.isSafeInteger(id) || id <= 0 || seen.has(id) || typeof row.score !== 'number' || row.score < 0 || row.score > 100) continue;
       seen.add(id);
-      users.push({id:String(id),name:id===req.auth.visitorId?req.auth.displayName:`Pengunjung ${id}`,score:row.score,durationSeconds:row.duration_s,scannedAnimals:Array.isArray(row.payload?.completed_items)?row.payload.completed_items.filter(k=>quest.ANIMAL_KEYS.includes(k)):[]});
+      const completedAnimals =
+        row.payload?.completed_animals ??
+        row.payload?.completed_items ??
+        [];
+
+    users.push({
+        id: String(id),
+        name: id === req.auth.visitorId
+            ? req.auth.displayName
+            : `Pengunjung ${id}`,
+        score: row.score,
+        durationSeconds: row.duration_s,
+        scannedAnimals: Array.isArray(completedAnimals)
+            ? [...new Set(completedAnimals.filter(
+                k => quest.ANIMAL_KEYS.includes(k)
+            ))].slice(0, 3)
+            : []
+    });
     }
     res.json({users});
   } catch {
