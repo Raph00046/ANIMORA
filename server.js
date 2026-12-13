@@ -137,8 +137,16 @@ function reconcile(req) {
     state.quest = quest.createInitialState(state.userId).quest;
     if (state.gameMode === 'quest') state.gameMode = null;
   } else if (official.has_completed || (official.has_started && !matchesOfficial(state, official))) {
-    if (state.gameMode === 'quest') state.gameMode = null;
-    if (!matchesOfficial(state, official)) state.quest = quest.createInitialState(state.userId).quest;
+    if (!matchesOfficial(state, official)) {
+      if (state.gameMode === 'quest') state.gameMode = null;
+      state.quest = quest.createInitialState(state.userId).quest;
+    } else if (['completed','expired'].includes(q.status)) {
+      if (state.gameMode === null) state.gameMode = 'quest';
+      q.sync.completed = {synced:true,status:'sent',eventId:`animora-done-${q.sessionId}`};
+    } else if (state.gameMode === 'quest') {
+      // Official completion exists but this local snapshot is not terminal.
+      state.gameMode = null;
+    }
   } else if (matchesOfficial(state, official)) {
     q.startedAt = Date.parse(official.started_at);
     q.endsAt = q.startedAt + quest.QUEST_DURATION_MS;
@@ -166,6 +174,11 @@ async function syncQuest(req) {
   const snapshot=quest.getQuestSnapshot(state);
   if (['completed','expired'].includes(snapshot.status) && state.quest.sync.completed?.status !== 'sent') {
     state.quest.sync.completed=await ensureNesaMateCompletedSynced({visitorId:req.auth.visitorId,exploration:snapshot});
+    // Read back the official receipt without discarding the terminal local state.
+    try {
+      req.officialQuestStatus=await getNesaMateStatus(req.auth.visitorId);
+      reconcile(req);
+    } catch(error) { console.warn('[NESAMATE] Completion readback unavailable:',error.name); }
   }
 }
 async function readOfficialQuestStatus(req,res,next) {
@@ -186,6 +199,9 @@ function officialStatusPayload(req) {
 }
 function requireQuestPermission(req,res,next) {
   if (req.auth.profile.auth_provider==='test') return next();
+  if (req.path==='/api/nesamate/sync-completed' && req.officialQuestStatus?.has_completed && matchesOfficial(req.gameState,req.officialQuestStatus) && ['completed','expired'].includes(req.gameState.quest.status)) {
+    return res.json({synced:true,status:'sent',...bundle(req)});
+  }
   const mode=req.body?.mode ?? req.gameState.gameMode;
   if (mode==='explore' && req.path==='/api/game/mode' && (req.officialQuestStatus?.has_completed || (req.officialQuestStatus?.has_started && !matchesOfficial(req.gameState,req.officialQuestStatus)))) {
     req.gameState.gameMode='explore'; return res.json({success:true,...bundle(req)});

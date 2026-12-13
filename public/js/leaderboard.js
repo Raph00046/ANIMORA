@@ -26,11 +26,7 @@ export class LeaderboardManager {
     const playerPoints = user?.exploration?.questPoints ?? 0;
     const exp = user?.exploration || {};
 
-    const scannedKeys = exp.completionReason === 'all_animals_completed'
-      ? (exp.questAnimals || [])
-      : exp.gameMode === 'quest'
-        ? (exp.completedAnimals || [])
-        : (exp.questCompletedAnimals || []);
+    const scannedKeys = exp.questCompletedAnimals ?? (exp.gameMode === 'quest' ? (exp.completedAnimals || []) : []);
 
     const index = leaderboardList.findIndex(item => String(item.id) === String(user?.id));
     const rank = index < 0 ? 'Belum tercatat' : `Peringkat #${index+1}`;

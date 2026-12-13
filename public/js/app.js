@@ -1048,8 +1048,8 @@ class App {
 
   async renderTimeoutPage() {
     const exp = this.exploration || {};
-    const completedList = exp.completedAnimals || this.currentUser?.scannedAnimals || [];
-    const totalPoints = exp.totalPoints ?? this.currentUser?.totalPoints ?? 0;
+    const completedList = exp.questCompletedAnimals ?? exp.completedAnimals ?? [];
+    const totalPoints = exp.questPoints ?? exp.totalPoints ?? 0;
 
     if (this.timeoutAnimalsCount) {
       this.timeoutAnimalsCount.textContent = `${completedList.length} / 3`;
@@ -1070,6 +1070,7 @@ class App {
     const retry = document.getElementById('btn-timeout-retry');
     link.classList.add('hidden'); retry.classList.add('hidden');
     if (!this.currentUser?.nesamateVisitorId) { msg.textContent = 'Mode pengujian internal.'; link.classList.remove('hidden'); return; }
+    if (this.nesamateSync?.completed?.status === 'sent') { msg.textContent = 'Hasil berhasil dikirim.'; link.classList.remove('hidden'); return; }
     msg.textContent = 'Menyinkronkan hasil Quest...';
     try {
       const result = await syncCompletedToNesaMate();
@@ -1080,9 +1081,9 @@ class App {
 
   async renderCompletedPage() {
     const exp = this.exploration || {};
-    const completedList = exp.completedAnimals || this.currentUser?.scannedAnimals || [];
-    const totalPoints = exp.totalPoints ?? this.currentUser?.totalPoints ?? 0;
-    const durationSec = exp.durationSeconds ?? 0;
+    const completedList = exp.questCompletedAnimals ?? exp.completedAnimals ?? [];
+    const totalPoints = exp.questPoints ?? exp.totalPoints ?? 0;
+    const durationSec = exp.officialDurationSeconds ?? exp.durationSeconds ?? 0;
 
     if (this.completedAnimalsCount) {
       this.completedAnimalsCount.textContent = `${completedList.length} / 3`;
