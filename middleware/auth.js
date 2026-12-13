@@ -47,10 +47,35 @@ function getSessionDuration() {
 }
 
 export function isTestEnabled() {
-    const production = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
-    return process.env.ANIMORA_TEST_MODE === 'true' &&
-        /^[a-f0-9]{64}$/.test(process.env.ANIMORA_TEST_PASSWORD || '') &&
-        (!production || process.env.ANIMORA_PRODUCTION_TEST_MODE === 'true');
+    const production =
+        process.env.NODE_ENV === 'production' ||
+        Boolean(process.env.VERCEL);
+
+    const testMode =
+        process.env.ANIMORA_TEST_MODE === 'true';
+
+    const passwordValid =
+        /^[a-f0-9]{64}$/.test(
+            process.env.ANIMORA_TEST_PASSWORD || ''
+        );
+
+    const productionTestMode =
+        process.env.ANIMORA_PRODUCTION_TEST_MODE === 'true';
+
+    const enabled =
+        testMode &&
+        passwordValid &&
+        (!production || productionTestMode);
+
+    console.log('[TESTER_DIAGNOSTIC]', {
+        production,
+        testMode,
+        passwordValid,
+        productionTestMode,
+        enabled
+    });
+
+    return enabled;
 }
 
 // ==========================================
