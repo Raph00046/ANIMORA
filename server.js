@@ -5,7 +5,6 @@ import path from 'path';
 import crypto from 'crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI } from '@google/genai';
 import * as quest from './middleware/quest.js';
 import { requireAuth, revokeSession, createSession, validateScannerRequest, limitAI } from './middleware/auth.js';
 import {
@@ -298,7 +297,7 @@ const SCIENTIFIC_FACTS = {
   }
 };
 
-// Fallback verified 5-question bank for each species
+// Curated question bank (2–5 questions per species)
 const FALLBACK_QUIZ_BANK = {
   rusa_tutul: [
     {
@@ -593,11 +592,11 @@ const FALLBACK_QUIZ_BANK = {
 // API: System status and Gemini + Scanner (YOLOv8n + EfficientNetB0) readiness
 app.get('/api/status', async (req, res) => {
   const scanner = await getScannerStatusPayload();
-  const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim());
   res.json({
     status: 'online',
     appName: 'AI Animal Face Detector & 3D Animal Companion',
-    geminiActive: hasGeminiKey,
+    geminiActive: false,
+    quizSource: 'curated_bank',
     scanner,
     keras: scanner,
     animals: Object.keys(SCIENTIFIC_FACTS).map(key => ({
@@ -767,9 +766,7 @@ app.get('/api/animals/:key', (req, res) => {
   res.json({ key, ...SCIENTIFIC_FACTS[key] });
 });
 
-// In-memory cache & fast timeout for Gemini quiz generation
-const GEMINI_QUIZ_CACHE = new Map();
-const GEMINI_TIMEOUT_MS = 2500;
+// Quiz generation uses the local curated bank.
 
 async function createQuiz(req,res,source,animalKey,bank) {
   const result=quest.prepareQuiz(req.gameState,animalKey,bank,source);
@@ -801,81 +798,8 @@ app.post('/api/quiz/generate', requireAuth, limitAI, loadState, readOfficialQues
     const fallbackQuestions=FALLBACK_QUIZ_BANK[animalKey]||[];
     if(req.gameState.quest.quiz) return await createQuiz(req,res,'resumed_session',animalKey,fallbackQuestions);
 
-    const apiKey = process.env.GEMINI_API_KEY ? process.env.GEMINI_API_KEY.trim() : null;
-
-    // Return cached Gemini questions immediately if fresh (< 10 mins)
-    const cached = GEMINI_QUIZ_CACHE.get(animalKey);
-    if (cached && (Date.now() - cached.createdAt < 10 * 60 * 1000)) {
-      const shuffled = [...cached.questions].sort(() => 0.5 - Math.random());
-      return await createQuiz(req, res, 'gemini_api_cached', animalKey, shuffled);
-    }
-
-    // If Gemini API is available, try generating with a strict 2.5s timeout so UI never hangs
-    if (apiKey) {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
-
-      try {
-        const ai = new GoogleGenAI({ apiKey });
-        const prompt = `Anda adalah ahli biologi dan edukator sains untuk aplikasi Web AR anak-anak dan pelajar "AI Animal Face Detector & 3D Animal Companion".
-Buatkan 5 soal kuis pilihan ganda yang akurat, terverifikasi, dan edukatif berdasarkan fakta ilmiah hewan berikut:
-- Nama Hewan: ${facts.nama}
-- Nama Ilmiah: ${facts.latin}
-- Klasifikasi: ${facts.klasifikasi}
-- Habitat: ${facts.habitat}
-- Makanan: ${facts.makanan}
-- Ciri-ciri Fisik: ${facts.ciri}
-- Cara Berkembang Biak: ${facts.reproduksi}
-- Fakta Unik: ${facts.fakta}
-
-Setiap soal HARUS memiliki:
-1. "id": string unik (misal "gemini_1")
-2. "question": pertanyaan pilihan ganda yang jelas dalam Bahasa Indonesia
-3. "options": array tepat 4 pilihan jawaban string [A, B, C, D]
-4. "correctIndex": integer 0, 1, 2, atau 3 penunjuk jawaban yang benar
-5. "explanation": penjelasan ilmiah singkat dan ramah yang menjelaskan mengapa jawaban itu benar serta memberi edukasi saat user salah
-6. "category": salah satu dari ["Nama Ilmiah", "Habitat", "Makanan", "Ciri Fisik", "Cara Berkembang Biak", "Fakta Unik"]
-
-KEMBALIKAN HANYA JSON MURNI tanpa markdown backticks:
-{
-  "questions": [...]
-}`;
-
-        const geminiPromise = ai.models.generateContent({
-          model: 'gemini-3.8-flash',
-          contents: prompt,
-          config: {
-            responseMimeType: 'application/json',
-            abortSignal: controller.signal
-          }
-        });
-
-        const timeoutPromise = new Promise((_, reject) => {
-          setTimeout(() => reject(new Error(`Gemini timeout > ${GEMINI_TIMEOUT_MS}ms`)), GEMINI_TIMEOUT_MS);
-        });
-
-        const response = await Promise.race([geminiPromise, timeoutPromise]);
-        clearTimeout(timeoutId);
-
-        const rawText = response.text ? response.text.trim() : '';
-        const parsed = JSON.parse(rawText);
-        if (parsed && Array.isArray(parsed.questions) && parsed.questions.length >= 2) {
-          GEMINI_QUIZ_CACHE.set(animalKey, {
-            questions: parsed.questions,
-            createdAt: Date.now()
-          });
-          const shuffled = [...parsed.questions].sort(() => 0.5 - Math.random());
-          return await createQuiz(req, res, 'gemini_api', animalKey, shuffled);
-        }
-      } catch (geminiError) {
-        clearTimeout(timeoutId);
-        console.warn('Gemini API fallback (<2.5s):', geminiError.message);
-      }
-    }
-
-    // Fast verified fallback: pick 2 random from the curated 5-question bank
-    const shuffled = [...fallbackQuestions].sort(() => 0.5 - Math.random());
-    return await createQuiz(req, res, 'curated_bank', animalKey, shuffled);
+    // Use the existing curated bank; prepareQuiz shuffles questions and options.
+    return await createQuiz(req, res, 'curated_bank', animalKey, fallbackQuestions);
   } catch (err) {
     return stateError(req,res,err);
   }
@@ -940,7 +864,7 @@ if (!process.env.VERCEL) {
     console.log(`=======================================================`);
     console.log(` AI Animal Face Detector & 3D Animal Companion Server`);
     console.log(` Running on    : http://localhost:${PORT}`);
-    console.log(` Gemini API    : ${process.env.GEMINI_API_KEY ? 'ACTIVE' : 'INACTIVE (curated bank)'}`);
+    console.log(` Quiz source   : CURATED BANK (no Gemini request)`);
     console.log(` NesaMate      : ${process.env.NESAMATE_POS_KEY ? 'CONFIGURED' : 'MISSING KEY'}`);
     console.log(` AI Proxy     : ${AI_KEY ? "CONFIGURED" : "MISSING KEY"} (FastAPI)`);
     console.log(` Animals       : Ayam, Rusa, Bebek, Iguana, Merak, Merpati, Rusa Tutul, Angsa`);
