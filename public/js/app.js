@@ -1,6 +1,6 @@
 /**
  * Main Application Orchestrator
- * Controls Loading, NesaMate Auth, Exploration Timer (10 min server-authoritative),
+ * Controls Loading, NesaMate Auth, Quest Timer (5 min server-authoritative),
  * Keras Scanner, 3D AR Companion, Quiz, Leaderboard, Timeout & Completion screens.
  */
 
@@ -12,8 +12,10 @@ import {
   logoutUser,
   fetchExplorationState,
   recordAnimalScan,
+  selectGameMode,
   syncCompletedToNesaMate
 } from './db.js';
+import { PlantScanner } from './plant_scanner.js';
 import { ANIMALS } from './animals_data.js';
 import { KerasDetector } from './keras_detector.js';
 import { ARCompanionManager } from './ar_companion.js';
@@ -71,6 +73,7 @@ class App {
     this.bindDomElements();
     this.setupSubsystems();
     this.bindGlobalEvents();
+    this.plantScanner = new PlantScanner(this);
 
     window.addEventListener('animora-session-expired', () => {
       this.stopTimerLoop();
@@ -138,21 +141,34 @@ class App {
   }
 
   runLoadingSequence() {
-    if (this.loadingProgressBar) this.loadingProgressBar.style.width = '100%';
-    if (this.loadingPercent) this.loadingPercent.textContent = '100%';
+    if (this.loadingProgressBar)
+        this.loadingProgressBar.style.width = '100%';
+
+    if (this.loadingPercent)
+        this.loadingPercent.textContent = '100%';
 
     if (!this.initialUser) {
-      this.showPage('auth');
-      return;
+        this.showPage('auth');
+        return;
     }
 
     const status = explorationUIStatus(this.exploration);
+    const mode = this.exploration?.gameMode;
+
     if (status === 'expired') {
-      this.showPage('timeout', this.initialUser);
+        this.showPage('timeout', this.initialUser);
+
     } else if (status === 'completed') {
-      this.showPage('completed', this.initialUser);
+        this.showPage('completed', this.initialUser);
+
+    } else if (this.questNavigationLocked()) {
+        this.showPage('scanner', this.initialUser);
+
+    } else if (mode === 'explore') {
+        this.showPage('scanner', this.initialUser);
+
     } else {
-      this.showPage('instructions', this.initialUser);
+        this.showPage('mode', this.initialUser);
     }
   }
 
@@ -162,6 +178,7 @@ class App {
     this.pages = {
       welcome: document.getElementById('page-welcome'),
       auth: document.getElementById('page-auth'),
+      mode: document.getElementById('page-mode'),
       instructions: document.getElementById('page-instructions'),
       scanner: document.getElementById('page-scanner'),
       ar: document.getElementById('page-ar'),
@@ -319,9 +336,39 @@ class App {
     }
   }
 
+  questNavigationLocked() {
+    return this.exploration?.gameMode === 'quest' &&
+      !['completed', 'expired'].includes(explorationUIStatus(this.exploration));
+  }
+
+  updateNavigation() {
+    const locked = this.questNavigationLocked();
+    const canReturn = this.exploration?.gameMode === 'explore' &&
+      ['scanner', 'ar'].includes(this.currentPage);
+    document.querySelectorAll('[data-explore-home]').forEach(el => el.classList.toggle('hidden', !canReturn));
+    this.navLogoHome?.setAttribute('aria-disabled', String(locked));
+    if (this.navLogoHome) this.navLogoHome.style.cursor = locked ? 'default' : '';
+    this.btnLogout?.classList.toggle('hidden', locked || !this.currentUser);
+    document.getElementById('btn-quest-leaderboard')?.classList.toggle('hidden', locked || this.exploration?.gameMode !== 'quest');
+  }
+
   bindGlobalEvents() {
+
+    this.navAdminLink?.addEventListener('click', () => {
+      if (!this.currentUser || this.questNavigationLocked()) return;
+
+      sounds.playClick();
+      this.showPage('leaderboard', this.currentUser);
+    });
+
+    document.querySelectorAll('[data-explore-home]').forEach(el => el.addEventListener('click', () => {
+      if (this.exploration?.gameMode !== 'explore') return;
+      sounds.playClick();
+      this.showPage('mode', this.currentUser);
+    }));
     if (this.navLogoHome) {
       this.navLogoHome.addEventListener('click', async () => {
+        if (this.questNavigationLocked()) return;
         sounds.playClick();
         const user = await getCurrentUser();
         this.currentUser = user;
@@ -330,12 +377,8 @@ class App {
         }
         if (!user) {
           this.showPage('auth');
-        } else if (explorationUIStatus(this.exploration) === 'expired') {
-          this.showPage('timeout', user);
-        } else if (explorationUIStatus(this.exploration) === 'completed') {
-          this.showPage('completed', user);
         } else {
-          this.showPage('instructions', user);
+          this.showPage('mode', user);
         }
       });
     }
@@ -349,6 +392,7 @@ class App {
 
     if (this.btnLogout) {
       this.btnLogout.addEventListener('click', async () => {
+        if (this.questNavigationLocked()) return;
         sounds.playClick();
         try { await logoutUser(); } catch (e) { alert(e.message); return; }
         this.stopTimerLoop();
@@ -359,6 +403,49 @@ class App {
       });
     }
 
+    document.querySelectorAll('[data-result-home]').forEach(el => el.addEventListener('click', () => this.showPage('mode', this.currentUser)));
+    const modeButtons = [...document.querySelectorAll('[data-game-mode]')];
+    const modeStart = document.getElementById('btn-confirm-mode');
+    const modeError = document.getElementById('mode-error');
+    let selectedMode = null;
+    let modeSaving = false;
+    modeButtons.forEach(button => button.addEventListener('click', () => {
+      if (modeSaving || button.disabled) return;
+      selectedMode = button.dataset.gameMode;
+      modeButtons.forEach(b => b.setAttribute('aria-pressed', String(b === button)));
+      modeStart.disabled = false;
+      modeStart.textContent = selectedMode === 'explore' ? 'Mulai Explore' : 'Mulai Quest';
+      modeError.textContent = '';
+      sounds.playClick();
+    }));
+    modeStart.addEventListener('click', async () => {
+      if (!selectedMode || modeSaving) return;
+      modeSaving = true;
+      modeButtons.forEach(b => b.disabled = true);
+      modeStart.disabled = true;
+      modeStart.textContent = 'Menyimpan pilihan...';
+      modeError.textContent = '';
+      try {
+        const result = await selectGameMode(selectedMode);
+        if (!result) return;
+        this.applyExplorationState(result.exploration, result.nesamateSync, result.nesamateReturnUrl);
+        if (!result.success) {
+          if (this.questNavigationLocked()) await this.showPage('scanner', this.currentUser);
+          throw new Error(result.error || 'Quest terkunci atau sudah pernah diselesaikan.');
+        }
+        selectedMode = null;
+        modeButtons.forEach(b => b.setAttribute('aria-pressed', 'false'));
+        await this.showPage('instructions', this.currentUser);
+      } catch(e) { modeError.textContent = e.message; }
+      finally {
+        modeSaving = false;
+        modeButtons.forEach(b => b.disabled = b.dataset.gameMode === 'quest' && Boolean(this.exploration?.questCompleted || this.exploration?.questBlocked));
+        modeStart.disabled = !selectedMode;
+        modeStart.textContent = selectedMode ? (selectedMode === 'explore' ? 'Mulai Explore' : 'Mulai Quest') : 'Pilih mode terlebih dahulu';
+      }
+    });
+    document.getElementById('btn-timeout-retry').addEventListener('click', () => this.retryTimeoutSync());
+    document.getElementById('btn-quest-leaderboard').addEventListener('click', () => this.showPage('leaderboard'));
     this.btnStartGame.addEventListener('click', () => {
       sounds.playClick();
       if (explorationUIStatus(this.exploration) === 'expired') {
@@ -468,12 +555,22 @@ class App {
       if (e.target.files && e.target.files[0]) {
         const file = e.target.files[0];
         e.target.value = '';
-        if (this.scannerDetector.uploading) return;
+        if (this.sharedUpload || this.scannerDetector.uploading) return;
         this.btnUploadPhoto.disabled = true;
         this.btnToggleCamera.disabled = true;
         try {
+          this.sharedUpload = this.scannerDetector.sharedUpload = true;
+          if (this.exploration?.gameMode === 'explore') {
+            this.scannerDetector.resumeScanning();
+            this.scannerDetector.isLocked = true;
+            let found = false;
+            try { found = await this.plantScanner.photo(file); } catch (e) { console.warn('OCR upload', e); }
+            if (found || this.currentPage !== 'scanner') return;
+            this.scannerDetector.resumeScanning();
+          }
           await this.scannerDetector.scanUploadedFile(file);
         } finally {
+          this.sharedUpload = this.scannerDetector.sharedUpload = false;
           this.btnUploadPhoto.disabled = false;
           this.btnToggleCamera.disabled = false;
         }
@@ -503,7 +600,7 @@ class App {
 
     this.btnGoToQuiz.addEventListener('click', () => {
       sounds.playClick();
-      if (this.activeAnimalAlreadyCompleted) {
+      if (this.exploration?.gameMode !== 'quest' || this.activeAnimalAlreadyCompleted) {
         this.showPage('scanner');
         return;
       }
@@ -525,20 +622,35 @@ class App {
   applyExplorationState(exploration, nesamateSync = null, returnUrl = null) {
     if (!exploration) return;
     this.exploration = exploration;
+    // Preserve server-issued sync receipts when refreshing the user profile.
+    if (this.currentUser && nesamateSync) this.currentUser.nesamateSync = nesamateSync;
+    if (this.currentUser && returnUrl) this.currentUser.nesamateReturnUrl = returnUrl;
     if (nesamateSync) this.nesamateSync = nesamateSync;
     if (returnUrl) this.nesamateReturnUrl = returnUrl;
 
     if (this.currentUser) {
-      this.currentUser.totalPoints = exploration.totalPoints;
+      this.currentUser.exploration = exploration;
+      this.currentUser.totalPoints = exploration.questPoints ?? exploration.totalPoints ?? 0;
       this.currentUser.scannedAnimals = exploration.completedAnimals || [];
       this.updateNavbarUser(this.currentUser);
     }
 
     this.updateScannerCompletedCards();
+    const quest = exploration.gameMode === 'quest';
+    document.getElementById('scan-heading').textContent = quest ? 'Pindai Satwa' : 'Pindai Satwa & Tumbuhan';
+    document.getElementById('scan-subtitle').textContent = quest ? 'Arahkan kamera ke satwa atau unggah foto.' : 'Arahkan kamera ke satwa atau papan nama tumbuhan, atau unggah foto.';
+    this.navPointsBadge?.classList.toggle('hidden', !quest);
+    document.getElementById('mode-heading').textContent = quest ? 'Quest — Tiga Misi Satwa' : 'Explore — Jelajah Bebas';
+    document.getElementById('mode-description').textContent = quest ? 'Pindai tiga target sesuai urutan. Timer 5 menit dimulai saat target pertama berhasil dipindai. Dua soal per satwa, 10 poin per jawaban benar.' : 'Temukan delapan satwa dan tumbuhan tanpa batas waktu, kuis, atau poin. Nikmati fakta dan teman satwa 3D.';
+    document.querySelectorAll('[data-quest-only]').forEach(el => el.classList.toggle('hidden', !quest));
+    document.getElementById('plant-preview').classList.toggle('hidden', exploration.gameMode !== 'explore');
+    document.getElementById('plant-count').textContent = `${exploration.completedPlants?.length || 0}/18`;
+    this.updateNavigation();
+    if (!quest) { this.stopTimerLoop(); this.updateTimerDisplays(0, 'not_started'); return; }
 
     if (explorationUIStatus(exploration) === 'not_started') {
       this.stopTimerLoop();
-      this.updateTimerDisplays(600, 'not_started');
+      this.updateTimerDisplays(300, 'not_started');
     } else if (explorationUIStatus(exploration) === 'active') {
       this.startTimerLoop(exploration.remainingSeconds);
     } else if (explorationUIStatus(exploration) === 'expired') {
@@ -555,7 +667,21 @@ class App {
     document.querySelectorAll('.sample-card-pill[data-animal]').forEach((card) => {
       const key = card.dataset.animal;
       card.classList.toggle('is-completed', completed.has(key));
+      const quest = this.exploration?.gameMode === 'quest';
+      card.classList.toggle('hidden', quest && !this.exploration.questAnimals?.includes(key));
+      card.classList.toggle('quest-target', quest && key === this.exploration.currentTarget);
+      card.style.order = quest ? this.exploration.questAnimals.indexOf(key) : 0;
     });
+    const exp = this.exploration || {};
+    const quest = exp.gameMode === 'quest';
+    document.getElementById('target-summary').textContent = quest ? `Target ${Math.min(3,(exp.completedCount || 0)+1)}/3: ${ANIMALS[exp.currentTarget]?.name || 'Selesai'}` : '';
+    document.getElementById('quest-target-order').textContent = quest ? (exp.questAnimals || []).map((key, i) => `${i+1}. ${ANIMALS[key]?.name || key}`).join('  →  ') : '';
+    document.getElementById('quest-target-text').classList.toggle('hidden', !quest);
+    document.getElementById('scanner-animal-shelf').classList.toggle('hidden', quest);
+    const collectionSummary = document.getElementById('explore-collection-summary');
+    collectionSummary.textContent = quest ? '' : `Koleksi satwa: ${completed.size}/8`;
+    collectionSummary.classList.toggle('hidden', quest);
+    document.getElementById('shelf-title').textContent = quest ? 'Urutan target Quest' : 'Delapan satwa yang dapat kamu temukan:';
   }
 
   startTimerLoop(initialRemainingSeconds) {
@@ -648,7 +774,7 @@ class App {
 
   updateTimerDisplays(seconds, status) {
     const formatted = `⏱️ ${formatMMSS(seconds)}`;
-    const isLoggedIn = Boolean(this.currentUser);
+    const isLoggedIn = Boolean(this.currentUser) && this.exploration?.gameMode === 'quest';
 
     if (this.navTimerBadge) {
       const hideNavTimer = !isLoggedIn || status === 'completed' || status === 'expired';
@@ -657,7 +783,7 @@ class App {
       this.navTimerBadge.classList.remove('timer-standby', 'timer-warning', 'timer-danger');
       if (status === 'not_started') {
         this.navTimerBadge.classList.add('timer-standby');
-        this.navTimerBadge.title = 'Timer 10 menit dimulai saat scan satwa pertama';
+        this.navTimerBadge.title = 'Timer 5 menit dimulai saat scan satwa pertama';
       } else if (status === 'active') {
         this.navTimerBadge.title = 'Sisa waktu eksplorasi';
         if (seconds <= 30) this.navTimerBadge.classList.add('timer-danger');
@@ -696,14 +822,25 @@ class App {
   }
 
   updateNavbarUser(user) {
-    if (this.navAdminLink) this.navAdminLink.hidden = user?.role !== 'admin';
+    this.navPointsBadge?.classList.toggle('hidden', !user || (user.exploration?.gameMode ?? this.exploration?.gameMode) !== 'quest');
+    if (this.navAdminLink) {
+      this.navAdminLink.hidden =
+        !user || this.questNavigationLocked();
+    }
     if (user && user.name) {
       if (this.navUserBadge) {
         this.navUserBadge.textContent = `${user.avatar || '👤'} ${user.name}`;
       }
       if (this.navPointsBadge) {
-        this.navPointsBadge.textContent = `⭐ ${user.totalPoints || 0} / 160 Poin`;
+        const points =
+          user.exploration?.questPoints ??
+          this.exploration?.questPoints ??
+          user.totalPoints ??
+          0;
+
+        this.navPointsBadge.textContent = `⭐ ${points} / 60 Poin`;
       }
+
       this.btnNavAuth?.classList.add('hidden');
       this.btnLogout?.classList.remove('hidden');
     } else {
@@ -711,7 +848,7 @@ class App {
         this.navUserBadge.textContent = '👤 Tamu Penjelajah';
       }
       if (this.navPointsBadge) {
-        this.navPointsBadge.textContent = '⭐ 0 / 160 Poin';
+        this.navPointsBadge.textContent = '⭐ 0 / 60 Poin';
       }
       this.navTimerBadge?.classList.add('hidden');
       this.btnNavAuth?.classList.remove('hidden');
@@ -720,7 +857,7 @@ class App {
   }
 
   async onAnimalScanned(detection) {
-    if (!detection) return;
+    if (!detection || this.currentPage !== 'scanner') return;
 
     if (detection.uploadStatus) {
       if (this.detectionStatusPill) {
@@ -765,7 +902,7 @@ class App {
           this.detectionStatusPill.style.borderColor = '#416644';
           this.detectionStatusPill.style.color = '#2C482E';
         } else {
-          this.detectionStatusPill.innerHTML = `🚫 <strong>Tidak ada hewan terdeteksi</strong> — Arahkan kamera ke satwa!`;
+          this.detectionStatusPill.innerHTML = `${this.exploration?.gameMode === 'explore' ? 'Mencari satwa atau tulisan pada papan tumbuhan...' : 'Tidak ada hewan terdeteksi — Arahkan kamera ke satwa!'}`;
           this.detectionStatusPill.style.borderColor = '#677A69';
           this.detectionStatusPill.style.color = '#485C4A';
         }
@@ -788,19 +925,23 @@ class App {
     this.scanRecordingInFlight = true;
     try {
       const scanRes = await recordAnimalScan(detection.key);
-      if (!scanRes) return;
+      if (!scanRes || this.currentPage !== 'scanner') return;
 
       if (scanRes.exploration) {
         this.applyExplorationState(scanRes.exploration, scanRes.nesamateSync, scanRes.nesamateReturnUrl);
       }
 
       if (!scanRes.allowed) {
-        const dest = explorationUIStatus(scanRes.exploration) === 'completed' ? 'completed' : 'timeout';
-        await this.showPage(dest, this.currentUser);
+        const status = explorationUIStatus(scanRes.exploration);
+        if (status === 'completed' || status === 'expired') await this.showPage(status === 'completed' ? 'completed' : 'timeout', this.currentUser);
+        else {
+          this.scannerDetector.resumeScanning();
+          this.detectionStatusPill.textContent = `Bukan target aktif. Cari ${ANIMALS[this.exploration?.currentTarget]?.name || 'target Quest'}.`;
+        }
         return;
       }
 
-      this.activeAnimalAlreadyCompleted = Boolean(scanRes.alreadyCompleted);
+      this.activeAnimalAlreadyCompleted = Boolean(scanRes.alreadyCompleted) && this.exploration?.gameMode === 'quest';
     } catch (err) {
       if (this.detectionStatusPill) {
         this.detectionStatusPill.textContent = `⚠️ ${err.message || 'Gagal mencatat pemindaian.'}`;
@@ -845,7 +986,7 @@ class App {
         : 'Jelajahi Satwa 3D 🦚';
     }
     if (this.btnGoToQuiz) {
-      this.btnGoToQuiz.textContent = this.activeAnimalAlreadyCompleted
+      this.btnGoToQuiz.textContent = this.exploration?.gameMode === 'explore' ? 'Kembali ke Pemindai 📷' : this.activeAnimalAlreadyCompleted
         ? '✓ Kuis Sudah Selesai — Pindai Satwa Lain'
         : 'Lanjut ke Kuis Edukasi 🎯';
     }
@@ -879,14 +1020,14 @@ class App {
     } else if (explorationUIStatus(this.exploration) === 'expired') {
       await this.showPage('timeout', user);
     } else {
-      await this.showPage('leaderboard', user);
+      await this.showPage('scanner', user);
     }
   }
 
   renderAnimalChips(container, completedAnimals) {
     if (!container) return;
     const foundSet = new Set(completedAnimals || []);
-    container.innerHTML = Object.keys(ANIMALS)
+    container.innerHTML = (this.exploration?.questAnimals || Object.keys(ANIMALS))
       .map((key) => {
         const animal = ANIMALS[key];
         const found = foundSet.has(key);
@@ -895,21 +1036,36 @@ class App {
       .join('');
   }
 
-  renderTimeoutPage() {
+  async renderTimeoutPage() {
     const exp = this.exploration || {};
     const completedList = exp.completedAnimals || this.currentUser?.scannedAnimals || [];
     const totalPoints = exp.totalPoints ?? this.currentUser?.totalPoints ?? 0;
 
     if (this.timeoutAnimalsCount) {
-      this.timeoutAnimalsCount.textContent = `${completedList.length} / 8`;
+      this.timeoutAnimalsCount.textContent = `${completedList.length} / 3`;
     }
     if (this.timeoutPointsTotal) {
-      this.timeoutPointsTotal.textContent = `${totalPoints} / 160`;
+      this.timeoutPointsTotal.textContent = `${totalPoints} / 60`;
     }
     this.renderAnimalChips(this.timeoutAnimalsGrid, completedList);
     if (this.btnReturnNesaMateTimeout) {
       this.btnReturnNesaMateTimeout.href = this.nesamateReturnUrl || DEFAULT_NESAMATE_RETURN_URL;
+      await this.retryTimeoutSync();
     }
+  }
+
+  async retryTimeoutSync() {
+    const link = this.btnReturnNesaMateTimeout;
+    const msg = document.getElementById('timeout-sync-status');
+    const retry = document.getElementById('btn-timeout-retry');
+    link.classList.add('hidden'); retry.classList.add('hidden');
+    if (!this.currentUser?.nesamateVisitorId) { msg.textContent = 'Mode pengujian internal.'; link.classList.remove('hidden'); return; }
+    msg.textContent = 'Menyinkronkan hasil Quest...';
+    try {
+      const result = await syncCompletedToNesaMate();
+      if (!result?.synced) throw new Error(result?.error || 'Sinkronisasi belum berhasil.');
+      msg.textContent = 'Hasil berhasil dikirim.'; link.classList.remove('hidden');
+    } catch(e) { msg.textContent = e.message; retry.classList.remove('hidden'); }
   }
 
   async renderCompletedPage() {
@@ -919,10 +1075,10 @@ class App {
     const durationSec = exp.durationSeconds ?? 0;
 
     if (this.completedAnimalsCount) {
-      this.completedAnimalsCount.textContent = `${completedList.length} / 8`;
+      this.completedAnimalsCount.textContent = `${completedList.length} / 3`;
     }
     if (this.completedPointsTotal) {
-      this.completedPointsTotal.textContent = `${totalPoints} / 160`;
+      this.completedPointsTotal.textContent = `${totalPoints} / 60`;
     }
     if (this.completedDuration) {
       this.completedDuration.textContent = `${formatMMSS(durationSec)} (${formatReadableDuration(durationSec)})`;
@@ -1002,7 +1158,7 @@ class App {
 
     // Lock terminal states so refresh or back-navigation never restarts ended sessions
     const expStatus = explorationUIStatus(this.exploration);
-    if (!['welcome', 'auth'].includes(pageName)) {
+    if (!['welcome', 'auth', 'mode', 'leaderboard'].includes(pageName)) {
       if (expStatus === 'expired') {
         pageName = 'timeout';
       } else if (expStatus === 'completed') {
@@ -1010,7 +1166,32 @@ class App {
       }
     }
 
+    if (!['welcome','auth','timeout','completed'].includes(pageName)) {
+      if (!this.exploration?.gameMode && pageName !== 'leaderboard') {
+        pageName = 'mode';
+      }
+      else if (pageName === 'mode' && this.questNavigationLocked()) pageName = 'scanner';
+      else if (
+        this.exploration.gameMode === 'explore' &&
+        pageName === 'quiz'
+      ) {
+        pageName = 'scanner';
+      }
+    }
+    if (this.questNavigationLocked() && (pageName === 'leaderboard' || (pageName === 'instructions' && ['scanner','ar','quiz','leaderboard'].includes(this.currentPage)))) return;
+    this.animalFactCard?.classList.add('hidden');
+    this.plantScanner?.stop();
     this.currentPage = pageName;
+    if (pageName === 'mode') {
+      const questButton = document.querySelector('[data-game-mode=quest]');
+      questButton.disabled = Boolean(this.exploration?.questCompleted || this.exploration?.questBlocked);
+      if (this.exploration?.questBlocked) {
+        const score=this.exploration.officialScore;
+        document.getElementById('mode-error').textContent=score != null ? `Quest selesai. Skor resmi: ${score}/100 · Durasi: ${this.exploration.officialDurationSeconds} detik.` : 'Quest belum tersedia. Hubungi panitia atau coba kembali. Explore tetap tersedia.';
+      }
+      document.getElementById('quest-mode-status').textContent = questButton.disabled ? 'Quest sudah berakhir — tidak dapat diulang.' : '';
+    }
+    this.updateNavigation();
     this.particleBg?.setPaused(['scanner', 'ar'].includes(pageName));
     if (['auth', 'timeout', 'completed'].includes(pageName)) {
       this.animalFactCard?.classList.add('hidden');
@@ -1050,13 +1231,15 @@ class App {
       this.updateScannerCompletedCards();
       await this.scannerDetector.startCamera();
       this.updateZoomDisplay();
+      if (this.currentPage === 'scanner' && this.exploration?.gameMode === 'explore') this.plantScanner.start();
+
     } else if (pageName === 'ar') {
       if (this.arSpeciesTitle) {
         const animal = ANIMALS[this.activeAnimalKey] || {};
         this.arSpeciesTitle.textContent = `Jelajahi Satwa: ${animal.name || 'Satwa'}`;
       }
       if (this.btnGoToQuiz) {
-        this.btnGoToQuiz.textContent = this.activeAnimalAlreadyCompleted
+        this.btnGoToQuiz.textContent = this.exploration?.gameMode === 'explore' ? 'Kembali ke Pemindai 📷' : this.activeAnimalAlreadyCompleted
           ? '✓ Kuis Sudah Selesai — Pindai Satwa Lain'
           : 'Lanjut ke Kuis Edukasi 🎯';
       }
@@ -1067,7 +1250,7 @@ class App {
     } else if (pageName === 'leaderboard') {
       await this.leaderboardManager.render();
     } else if (pageName === 'timeout') {
-      this.renderTimeoutPage();
+      await this.renderTimeoutPage();
     } else if (pageName === 'completed') {
       await this.renderCompletedPage();
     }

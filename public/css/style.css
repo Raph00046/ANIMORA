@@ -2356,3 +2356,21 @@ p.page-subtitle {
   0%, 100% { transform: scale(1); }
   50% { transform: scale(1.04); }
 }
+
+.mode-panel{max-width:760px;margin:auto;text-align:center}.mode-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:16px;margin:24px 0}.mode-choice{font:inherit;color:var(--primary-dark);background:#f8f7ed;border:2px solid #b9c9ae;border-radius:20px;padding:24px;display:grid;gap:12px;text-align:left;cursor:pointer}.mode-choice:hover,.mode-choice:focus-visible{border-color:#416644}.mode-choice:disabled{opacity:.55;cursor:wait}.mode-choice span{font-size:2.5rem}.mode-choice strong{font-size:1.5rem}.mode-choice small{line-height:1.6}.mode-progress{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:12px 0;padding:14px}.sample-card-pill.quest-target{outline:3px solid #416644;outline-offset:2px}.sample-cards-grid{display:grid}#mode-error{color:#991b1b}
+
+/* Inline mode confirmation */
+.mode-choice[aria-pressed="true"] { background:#e0ead9; border-color:#416644; box-shadow:0 0 0 2px #416644; }
+.mode-notice { color:var(--primary-dark); font-size:.9rem; margin:12px 0 18px; }
+.mode-start { font:inherit; font-weight:700; color:white; background:#416644; border:0; border-radius:14px; padding:14px 28px; cursor:pointer; max-width:100%; }
+.mode-start:disabled { opacity:.5; cursor:not-allowed; }
+.mode-start:focus-visible { outline:3px solid #416644; outline-offset:4px; }
+.plant-panel{max-width:680px;margin:24px auto;padding:20px;display:grid;gap:14px}.plant-camera{position:relative;background:#172b22;border-radius:16px;overflow:hidden;aspect-ratio:4/3}.plant-camera video{width:100%;height:100%;object-fit:contain}.plant-focus{position:absolute;inset:30% 10%;border:2px dashed #8ee5a1;border-radius:10px;pointer-events:none}.plant-panel progress{width:100%;accent-color:#55a76b}.plant-actions{display:flex;gap:10px;flex-wrap:wrap}.plant-actions label{cursor:pointer}#plant-result{padding:16px;border:1px solid #83b48a;border-radius:12px}#plant-result[hidden]{display:none}
+
+#plant-modal .modal-dossier { max-height: 90dvh; overflow-y: auto; }
+#plant-result img { width: 100%; height: auto; max-height: 70dvh; object-fit: contain; margin-top: 12px; }
+#plant-result img[hidden] { display: none; }
+
+#plant-progress-panel {width:min(62%,200px);padding:4px 8px;background:rgba(20,40,30,.88);color:white;border-radius:7px;font-size:10px;text-align:center;}
+#plant-progress-panel[hidden]{display:none;}
+#plant-progress{display:block;width:100%;height:4px;accent-color:#8cc779;}

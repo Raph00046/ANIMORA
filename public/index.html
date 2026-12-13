@@ -37,6 +37,11 @@
       color: #1E3120;
       font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
     }
+    .scanner-bottom-guide {position:absolute;bottom:12px;left:50%;transform:translateX(-50%);width:min(92%,440px);display:flex;flex-direction:column;align-items:center;gap:5px;z-index:5;pointer-events:none;}
+    #animal-scan-progress-panel {width:min(62%,200px);padding:4px 8px;background:rgba(20,40,30,.88);color:white;border-radius:7px;box-sizing:border-box;}
+    .animal-progress-caption {display:flex;justify-content:space-between;gap:5px;font-size:10px;line-height:1.25;margin-bottom:3px;}
+    #animal-scan-progress {display:block;width:100%;height:4px;accent-color:#8cc779;}
+    #scanner-viewport .scanner-bottom-guide .detection-status-pill {position:static;transform:none;max-width:100%;box-sizing:border-box;white-space:normal;text-align:center;overflow-wrap:anywhere;font-size:.75rem;padding:6px 12px;}
   </style>
 
   <!-- Native ES Module Import Map for Three.js -->
@@ -66,12 +71,16 @@
       </div>
 
       <div class="nav-user-info" id="nav-user-info">
-        <a id="nav-admin-link" hidden href="/admin.html" target="_blank" rel="noopener noreferrer" class="user-pill user-pill-link" title="Lihat database pemain realtime">
+        <button id="nav-admin-link"
+                type="button"
+                class="user-pill user-pill-link"
+                title="Lihat data dan peringkat pemain"
+                hidden>
           📊 Data Pemain
-        </a>
+        </button>
         <span class="user-pill" id="nav-user-badge">👤 Tamu Penjelajah</span>
-        <span class="timer-pill hidden" id="nav-timer-badge" title="Waktu eksplorasi 10 menit">⏱️ 10:00</span>
-        <span class="points-pill" id="nav-points-badge">⭐ 0 / 160 Poin</span>
+        <span class="timer-pill hidden" id="nav-timer-badge" title="Waktu eksplorasi 5 menit">⏱️ 05:00</span>
+        <span class="points-pill" id="nav-points-badge">⭐ 0 / 60 Poin</span>
         <button id="btn-nav-auth" class="btn-nav-auth" type="button">NesaMate</button>
         <button id="btn-logout" class="btn-logout hidden" type="button" title="Keluar dari akun">
           🚪 Keluar
@@ -125,11 +134,15 @@
     <!-- =========================================================================
          PAGE 2: PETUNJUK PERMAINAN
          ========================================================================= -->
+    <section id="page-mode" class="page-view page-hidden">
+      <div class="glass-panel mode-panel"><h2 class="page-title">Pilih Petualanganmu</h2><p class="page-subtitle">Pilihan mode bersifat permanen untuk akun ini.</p>
+      <div class="mode-grid"><button class="mode-choice" type="button" aria-pressed="false" data-game-mode="explore"><span>🌿</span><strong>Explore</strong><small>Jelajah bebas • 8 satwa dan 18 tumbuhan • tanpa timer dan kuis</small></button><button class="mode-choice" type="button" aria-pressed="false" data-game-mode="quest"><span>🎯</span><strong>Quest</strong><small>3 target acak • 5 menit • 6 soal • 60 poin</small></button></div><p class="mode-notice">Explore bebas ditinggalkan. Quest terkunci sampai selesai atau waktu habis.</p><button type="button" id="btn-confirm-mode" class="mode-start" disabled>Pilih mode terlebih dahulu</button><p id="quest-mode-status" role="status"></p><p id="mode-error" role="alert"></p></div>
+    </section>
     <section id="page-instructions" class="page-view page-hidden">
       <div class="glass-panel animate-fade-in">
         <div class="page-header-block">
-          <h2 class="page-title">Petunjuk Permainan & Cara Bermain</h2>
-          <p class="page-subtitle">Kenali satwa, temui teman 3D, jawab kuis, dan kumpulkan lencana.</p>
+          <h2 class="page-title"><span id="mode-heading">Petunjuk Permainan</span></h2>
+          <p class="page-subtitle" id="mode-description"></p>
         </div>
 
         <div class="instructions-deck">
@@ -149,7 +162,7 @@
             </p>
           </div>
 
-          <div class="instruction-tile">
+          <div class="instruction-tile" data-quest-only>
             <div class="tile-step-badge">3</div>
             <div class="tile-icon-orb">🎯</div>
             <h3 class="tile-title">Kuis Edukasi</h3>
@@ -157,12 +170,11 @@
               poin untuk tiap jawaban benar!</p>
           </div>
 
-          <div class="instruction-tile">
+          <div class="instruction-tile" data-quest-only>
             <div class="tile-step-badge">4</div>
             <div class="tile-icon-orb">🏆</div>
             <h3 class="tile-title">Papan Skor & Koleksi</h3>
-            <p class="tile-desc">Koleksi 8 lencana satwa dan pantau peringkat skormu di papan peringkat yang tersimpan
-              pada akunmu.</p>
+            <p class="tile-desc">Selesaikan tiga target secara berurutan dan pantau peringkat Quest.</p>
           </div>
         </div>
 
@@ -180,8 +192,9 @@
     <section id="page-scanner" class="page-view page-hidden">
       <div class="glass-panel animate-fade-in">
         <div class="page-header-block">
-          <h2 class="page-title">Langkah 1: Pindai Satwa</h2>
-          <p class="page-subtitle">Arahkan kamera ke satwa atau unggah foto untuk mengenali jenisnya.</p>
+          <button data-explore-home class="btn-secondary hidden" type="button">← Kembali ke Beranda</button>
+          <h2 id="scan-heading" class="page-title">Langkah 1: Pindai Satwa</h2>
+          <p id="scan-subtitle" class="page-subtitle">Arahkan kamera ke satwa atau unggah foto untuk mengenali jenisnya.</p>
         </div>
 
         <!-- Status Bar Model YOLOv8n + EfficientNetB0 -->
@@ -192,17 +205,26 @@
           </span>
         </div>
 
+        <div id="quest-target-text" data-quest-only class="hidden" style="max-width:780px;margin:0 auto 10px;text-align:center;font-size:.85rem;line-height:1.5;overflow-wrap:anywhere;">
+          <strong id="target-summary"></strong>
+          <div id="quest-target-order" style="font-size:.75rem;color:var(--text-secondary);"></div>
+        </div>
         <!-- Viewport Kamera Scanner dengan HUD Botani -->
         <div id="scanner-viewport" class="scanner-hud-viewport">
           <video id="scanner-video" class="scanner-video" autoplay playsinline muted></video>
           <canvas id="scanner-canvas" class="scanner-canvas"></canvas>
           <div class="laser-scan-line"></div>
           <div class="hud-telemetry" id="scanner-hud-telemetry">Pindai Satwa</div>
-          <div class="viewport-timer-pill hidden" id="scanner-fs-timer">⏱️ 10:00</div>
+          <div class="viewport-timer-pill hidden" id="scanner-fs-timer">⏱️ 05:00</div>
           <button id="btn-scanner-fs-overlay" class="viewport-fs-btn" type="button" title="Layar Penuh">⛶</button>
           <div class="hud-reticle-center"></div>
-          <div id="detection-status-pill" class="detection-status-pill">
-            🔍 Memindai satwa di sekitar...
+          <div class="scanner-bottom-guide">
+            <div id="animal-scan-progress-panel">
+              <div class="animal-progress-caption"><span id="animal-scan-progress-label">Mencari satwa...</span><span id="animal-scan-progress-percent">0%</span></div>
+              <progress id="animal-scan-progress" aria-label="Progres validasi satwa" max="100" value="0"></progress>
+            </div>
+            <div id="plant-progress-panel" hidden><span id="plant-status" role="status"></span><progress id="plant-progress" aria-label="Membaca tulisan"></progress></div>
+            <div id="detection-status-pill" class="detection-status-pill">🔍 Memindai satwa di sekitar...</div>
           </div>
         </div>
 
@@ -235,8 +257,10 @@
         </div>
 
         <!-- Quick Test Animal Shelf -->
-        <div class="sample-animals-shelf">
-          <div class="shelf-title">Delapan satwa yang dapat kamu temukan:</div>
+        <div class="glass-panel mode-progress"><strong id="explore-collection-summary"></strong><button id="btn-quest-leaderboard" data-quest-only class="btn-secondary" type="button">Peringkat Quest</button></div>
+        <div id="plant-preview" class="glass-panel mode-progress hidden"><strong>🌱 Koleksi tumbuhan: <span id="plant-count">0/18</span></strong></div>
+        <div id="scanner-animal-shelf" class="sample-animals-shelf">
+          <div class="shelf-title" id="shelf-title">Delapan satwa yang dapat kamu temukan:</div>
           <div class="sample-cards-grid">
             <div class="sample-card-pill" data-animal="rusa_tutul">
               <span class="sample-card-icon">🦌</span>
@@ -275,6 +299,7 @@
       </div>
     </section>
 
+    <div id="plant-modal" class="modal-overlay hidden"><div class="modal-dossier animate-pop"><button id="plant-close" class="modal-close-btn" type="button" aria-label="Tutup">✕</button><div id="plant-result"></div></div></div>
     <!-- Modal Dossier Fakta Satwa -->
     <div id="animal-fact-card" class="modal-overlay hidden">
       <div class="modal-dossier animate-pop">
@@ -328,6 +353,7 @@
     <section id="page-ar" class="page-view page-hidden">
       <div class="glass-panel animate-fade-in">
         <div class="page-header-block">
+          <button data-explore-home class="btn-secondary hidden" type="button">← Kembali ke Beranda</button>
           <h2 class="page-title" id="ar-species-title">Teman Satwa 3D</h2>
           <p class="page-subtitle">Berinteraksi dengan teman satwa 3D di sampingmu.</p>
         </div>
@@ -339,7 +365,7 @@
             <span>✨ TEMAN SATWA 3D</span>
             <span id="ar-scale-badge" class="ar-scale-pill">1.5x</span>
           </div>
-          <div class="viewport-timer-pill hidden" id="ar-fs-timer">⏱️ 10:00</div>
+          <div class="viewport-timer-pill hidden" id="ar-fs-timer">⏱️ 05:00</div>
           <button id="btn-ar-fs-overlay" class="viewport-fs-btn" type="button" title="Layar Penuh">⛶</button>
           <div class="ar-companion-tip">☝️ Geser hewan dengan 1 jari • 🤏 Cubit (pinch) untuk perbesar/perkecil</div>
         </div>
@@ -393,18 +419,19 @@
         <div class="end-stats-grid">
           <div class="end-stat-box">
             <span class="end-stat-label">Satwa Ditemukan</span>
-            <strong class="end-stat-value" id="timeout-animals-count">0 / 8</strong>
+            <strong class="end-stat-value" id="timeout-animals-count">0 / 3</strong>
           </div>
           <div class="end-stat-box">
             <span class="end-stat-label">Total Poin Diperoleh</span>
-            <strong class="end-stat-value" id="timeout-points-total">0 / 160</strong>
+            <strong class="end-stat-value" id="timeout-points-total">0 / 60</strong>
           </div>
         </div>
 
         <div id="timeout-animals-grid" class="end-animals-chips"></div>
 
         <div class="end-state-actions">
-          <a id="btn-return-nesamate-timeout" class="btn-primary btn-large" href="https://nesamate.vercel.app/?screen=challenge">
+          <button type="button" class="btn-secondary" data-result-home>Kembali ke Beranda</button>
+          <p id="timeout-sync-status" role="status"></p><button id="btn-timeout-retry" class="btn-secondary hidden">Coba sinkronisasi lagi</button><a id="btn-return-nesamate-timeout" class="btn-primary btn-large" href="https://nesamate.vercel.app/?screen=challenge">
             🌿 Kembali ke NesaMate
           </a>
         </div>
@@ -422,17 +449,17 @@
         </div>
         <h2 class="page-title">Eksplorasi Selesai!</h2>
         <p class="end-state-message">
-          Luar biasa! Kamu berhasil menemukan seluruh delapan jenis satwa dan menyelesaikan semua kuis edukasi.
+          Luar biasa! Kamu berhasil menemukan ketiga target satwa dan menyelesaikan semua kuis edukasi.
         </p>
 
         <div class="end-stats-grid three-cols">
           <div class="end-stat-box">
             <span class="end-stat-label">Satwa Ditemukan</span>
-            <strong class="end-stat-value" id="completed-animals-count">8 / 8</strong>
+            <strong class="end-stat-value" id="completed-animals-count">3 / 3</strong>
           </div>
           <div class="end-stat-box">
             <span class="end-stat-label">Total Poin</span>
-            <strong class="end-stat-value" id="completed-points-total">0 / 160</strong>
+            <strong class="end-stat-value" id="completed-points-total">0 / 60</strong>
           </div>
           <div class="end-stat-box">
             <span class="end-stat-label">Durasi Eksplorasi</span>
@@ -450,6 +477,7 @@
         </div>
 
         <div class="end-state-actions">
+          <button type="button" class="btn-secondary" data-result-home>Kembali ke Beranda</button>
           <button id="btn-return-nesamate-completed" class="btn-primary btn-large" type="button" disabled>
             🌿 Kembali ke NesaMate
           </button>

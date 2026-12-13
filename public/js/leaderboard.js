@@ -17,17 +17,23 @@ export class LeaderboardManager {
     if (!this.containerElement) return;
 
     const user = await getCurrentUser();
-    const leaderboardList = await getLeaderboard();
+    let leaderboardList = [];
+    let unavailable = false;
+    try { leaderboardList = await getLeaderboard(); } catch { unavailable = true; }
 
     const playerName = user ? user.name : 'Penjelajah Satwa';
-    const playerAge = user ? user.age : 15;
-    const playerPoints = user ? user.totalPoints : 0;
-    const scannedKeys = user && user.scannedAnimals ? user.scannedAnimals : [];
+    
+    const playerPoints = user?.exploration?.questPoints ?? 0;
+    const exp = user?.exploration || {};
 
-    let rank = 1;
-    for (const item of leaderboardList) {
-      if (item.score > playerPoints) rank++;
-    }
+    const scannedKeys = exp.completionReason === 'all_animals_completed'
+      ? (exp.questAnimals || [])
+      : exp.gameMode === 'quest'
+        ? (exp.completedAnimals || [])
+        : (exp.questCompletedAnimals || []);
+
+    const index = leaderboardList.findIndex(item => String(item.id) === String(user?.id));
+    const rank = index < 0 ? 'Belum tercatat' : `Peringkat #${index+1}`;
 
     this.containerElement.innerHTML = `
       <div class="leaderboard-container animate-fade-in">
@@ -35,37 +41,37 @@ export class LeaderboardManager {
         <div class="player-hero-banner glass-panel">
           <div class="player-trophy-avatar">${esc(user?.avatar || '🏆')}</div>
           <div class="player-details">
-            <h2>${esc(playerName)} <span class="player-age-sub">(${esc(playerAge)} Th)</span></h2>
-            <p class="player-badge-rank">Peringkat #${rank} • Penjelajah Web AR Satwa</p>
+            <h2>${esc(playerName)} <span class="player-age-sub"></span></h2>
+            <p class="player-badge-rank">${rank} • Penjelajah Web AR Satwa</p>
           </div>
           <div class="player-score-stat">
             <span class="stat-title">Total Poin Edukasi</span>
             <span class="stat-digits">${playerPoints}</span>
-            <span class="stat-unit">/ 160 PTS</span>
+            <span class="stat-unit">/ 60 PTS</span>
           </div>
         </div>
 
-        <!-- Koleksi 6 Lencana Satwa AR -->
+        <!-- Koleksi Target Satwa AR -->
         <div class="glass-panel">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; gap: 10px; flex-wrap: wrap;">
-            <h3 class="section-card-title">Koleksi Lencana Satwa AR</h3>
+            <h3 class="section-card-title">Target Quest</h3>
             <span class="badges-counter-pill">
-              ${scannedKeys.length} / ${Object.keys(ANIMALS).length} Dikuasai
+              ${scannedKeys.length} / ${3} Dikuasai
             </span>
           </div>
           <p style="font-size: 0.88rem; color: var(--text-secondary); margin-bottom: 14px;">
-            Pindai seluruh spesies untuk melengkapi medali biologi satwa nusantara.
+            Selesaikan tiga target sesuai urutan.
           </p>
 
           <div class="badges-showcase-grid">
-            ${Object.keys(ANIMALS)
+            ${(user?.exploration?.questAnimals || [])
               .map((key) => {
                 const animal = ANIMALS[key];
                 const isUnlocked = scannedKeys.includes(key);
                 return `
                   <div class="badge-card ${isUnlocked ? 'unlocked' : 'locked'}">
-                    <div class="badge-emblem">${animal.icon}</div>
-                    <div class="badge-title">${animal.name}</div>
+                    <div class="badge-emblem">${esc(animal?.icon || "🐾")}</div>
+                    <div class="badge-title">${esc(animal?.name || key)}</div>
                     <div class="badge-status-tag">${isUnlocked ? 'Dikuasai ✓' : 'Terkunci 🔒'}</div>
                   </div>
                 `;
@@ -84,16 +90,17 @@ export class LeaderboardManager {
               <tr>
                 <th>Peringkat</th>
                 <th>Nama Pemain</th>
-                <th>Umur</th>
-                <th>Satwa Terakhir</th>
-                <th>Total Poin</th>
+                <th>Durasi</th>
+                <th>Satwa Selesai</th>
+                <th>Skor / 100</th>
               </tr>
             </thead>
             <tbody>
+              ${leaderboardList.length ? "" : `<tr><td colspan="5">${unavailable ? "Leaderboard belum tersedia. Coba lagi nanti." : "Belum ada hasil Quest."}</td></tr>`}
               ${leaderboardList
                 .map(
                   (entry, idx) => `
-                  <tr class="${user && entry.name === user.name ? 'me' : ''}">
+                  <tr class="${user && String(entry.id) === String(user.id) ? 'me' : ''}">
                     <td>
                       ${
                         idx === 0
@@ -106,9 +113,9 @@ export class LeaderboardManager {
                       }
                     </td>
                     <td><strong>${esc(entry.name)}</strong></td>
-                    <td>${entry.age || '-'} th</td>
-                    <td class="tbl-animal-col">${esc(ANIMALS[entry.animalName]?.name || entry.animalName || '-')}</td>
-                    <td class="tbl-score-col">${entry.score} pts</td>
+                    <td>${esc(entry.durationSeconds ?? '-')} s</td>
+                    <td class="tbl-animal-col">${esc(entry.completedCount)} / 3</td>
+                    <td class="tbl-score-col">${esc(entry.score)}</td>
                   </tr>
                 `
                 )

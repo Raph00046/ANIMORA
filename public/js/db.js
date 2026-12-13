@@ -18,51 +18,41 @@ export function explorationEndCode(data) {
   return data?.code;
 }
 
-const DB_NAME = 'AI_Animal_Companion_DB';
-const DB_VERSION = 2;
-
-let dbInstance = null;
-
-export async function openDB() {
-  if (dbInstance) return dbInstance;
-
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
-
-    request.onupgradeneeded = (event) => {
-      const db = event.target.result;
-
-      if (!db.objectStoreNames.contains('users')) {
-        db.createObjectStore('users', { keyPath: 'id' });
-      }
-
-      if (!db.objectStoreNames.contains('history')) {
-        const historyStore = db.createObjectStore('history', { keyPath: 'id', autoIncrement: true });
-        historyStore.createIndex('userId', 'userId', { unique: false });
-        historyStore.createIndex('timestamp', 'timestamp', { unique: false });
-      }
-
-      if (!db.objectStoreNames.contains('leaderboard')) {
-        const leaderStore = db.createObjectStore('leaderboard', { keyPath: 'id', autoIncrement: true });
-        leaderStore.createIndex('score', 'score', { unique: false });
-      }
-    };
-
-    request.onsuccess = (event) => {
-      dbInstance = event.target.result;
-      resolve(dbInstance);
-    };
-
-    request.onerror = (event) => {
-      console.error('IndexedDB open error:', event.target.error);
-      reject(event.target.error);
-    };
-  });
+// Per-visitor encrypted state. Authentication remains in the HttpOnly cookie.
+let activeId = null;
+let stateToken = null;
+let pending = Promise.resolve();
+const storageKey = id => `animora:v1:state:${id}`;
+function activate(id) {
+  activeId = String(id);
+  stateToken = localStorage.getItem(storageKey(activeId));
+}
+function saveState(data) {
+  if (activeId && typeof data?.stateToken === 'string') {
+    localStorage.setItem(storageKey(activeId), data.stateToken);
+    stateToken = data.stateToken;
+  }
+}
+// Serialize state-changing requests to avoid overwriting newer state in this tab.
+export function stateFetch(url, options = {}) {
+  const run = async () => {
+    const headers = new Headers(options.headers || {});
+    if (stateToken) headers.set('X-Animora-State', stateToken);
+    const response = await fetch(url, {...options, headers, credentials:'same-origin', cache:'no-store'});
+    const data = await response.clone().json().catch(() => null);
+    if (!/^\/api\/(scanner|keras|ocr)\//.test(url)) saveState(data);
+    return response;
+  };
+  if (/^\/api\/(scanner|keras|ocr)\//.test(url)) return run();
+  const task = pending.then(run, run);
+  pending = task.catch(() => {});
+  return task;
 }
 
 function clearLocalSession(){for(const key of ['active_user_id','active_user_name','active_user_email'])localStorage.removeItem(key);}
 export async function loginWithNesaMate(token) {
   clearLocalSession();
+  activeId = null; stateToken = null;
   if (typeof token !== 'string' || !/^[A-Za-z0-9._~-]{1,8192}$/.test(token)) {
     throw new Error('Token tidak valid. Buka kembali Pos 5 melalui NesaMate.');
   }
@@ -80,20 +70,45 @@ export async function loginWithGoogle(){throw new Error('Silakan masuk melalui a
 
 export async function logoutUser(){
  const res=await fetch('/api/auth/logout',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:'{}'});
- if(!res.ok)throw new Error('Logout gagal. Coba kembali.');clearLocalSession();
+ if(!res.ok)throw new Error('Logout gagal. Coba kembali.');clearLocalSession(); activeId = null; stateToken = null;
 }
 export async function saveUser(){throw new Error('Gunakan registrasi resmi.');}
 export async function getCurrentUser(){
- clearLocalSession();
- try{const res=await fetch('/api/auth/me',{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(8000)});if(!res.ok)return null;return (await res.json()).user||null;}catch{return null;}
+  const run = async () => {
+    try {
+      // First identify the authenticated visitor without sending another visitor's state.
+      if (!activeId) {
+        const identity = await fetch('/api/auth/me',{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(8000)});
+        if (!identity.ok) return null;
+        const initial = await identity.json();
+        if (!initial.user?.id) return null;
+        activate(initial.user.id);
+        if (!stateToken) { saveState(initial); return initial.user; }
+      }
+      const headers = new Headers();
+      if (stateToken) headers.set('X-Animora-State',stateToken);
+      const res = await fetch('/api/auth/me',{headers,credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(8000)});
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (String(data.user?.id) !== activeId) return null;
+      saveState(data);
+      return data.user;
+    } catch { return null; }
+  };
+  const task = pending.then(run,run);
+  pending = task.catch(()=>{});
+  return task;
 }
 export async function addPoints(){throw new Error('Poin hanya dihitung oleh server kuis.');}
 export async function getLeaderboard(){
- try{const res=await fetch('/api/users/all',{credentials:'same-origin',cache:'no-store'});if(!res.ok)return [];const data=await res.json();return (data.users||[]).map(u=>({name:u.name,avatar:u.avatar,age:'-',score:u.totalPoints||0,animalName:u.scannedAnimals?.at(-1)||'-',date:'-'}));}catch{return [];}
+ const res=await fetch('/api/users/all',{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(12000)});
+ if(!res.ok) throw new Error('Leaderboard NesaMate belum tersedia.');
+ const data=await res.json();
+ return (data.users||[]).map(u=>({id:u.id,name:u.name,score:u.score,durationSeconds:u.durationSeconds,completedCount:u.scannedAnimals?.length||0}));
 }
 
 export async function fetchExplorationState() {
-  const res = await fetch('/api/exploration/state', {
+  const res = await stateFetch('/api/exploration/state', {
     credentials: 'same-origin',
     cache: 'no-store',
     signal: AbortSignal.timeout(10000)
@@ -108,7 +123,7 @@ export async function fetchExplorationState() {
 }
 
 export async function recordAnimalScan(animalKey) {
-  const res = await fetch('/api/exploration/scan', {
+  const res = await stateFetch('/api/exploration/scan', {
     method: 'POST',
     credentials: 'same-origin',
     cache: 'no-store',
@@ -126,7 +141,7 @@ export async function recordAnimalScan(animalKey) {
 }
 
 export async function syncCompletedToNesaMate() {
-  const res = await fetch('/api/nesamate/sync-completed', {
+  const res = await stateFetch('/api/nesamate/sync-completed', {
     method: 'POST',
     credentials: 'same-origin',
     cache: 'no-store',
@@ -141,4 +156,12 @@ export async function syncCompletedToNesaMate() {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Gagal menyinkronkan ke NesaMate.');
   return data;
+}
+
+export async function selectGameMode(mode) {
+ const res = await stateFetch('/api/game/mode',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode}),signal:AbortSignal.timeout(20000)});
+ if(res.status===401){window.dispatchEvent(new Event('animora-session-expired'));return null;}
+ const data=await res.json();
+ if(!res.ok && !data.exploration?.gameMode) throw new Error(data.error || 'Gagal memilih mode.');
+ return data;
 }

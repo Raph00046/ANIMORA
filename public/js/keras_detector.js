@@ -1,3 +1,4 @@
+import { stateFetch } from './db.js';
 import { ANIMALS } from './animals_data.js';
 
 export class KerasDetector {
@@ -37,7 +38,7 @@ export class KerasDetector {
     this.lastTargetCenter = null;
     this.missedPredictions = 0;
 
-    this.confidenceThreshold = 0.7;
+    this.confidenceThreshold = 0.65;
     this.generation = 0;
     this.nextRequestAt = 0;
     this.guardReady = false;
@@ -160,7 +161,7 @@ export class KerasDetector {
       quality = 0.90;
     }
     const encode_ms = Math.round(performance.now()-requestStart);
-    const res = await fetch('/api/scanner/predict', {method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({imageBase64}),signal:AbortSignal.timeout(20000)});
+    const res = await stateFetch('/api/scanner/predict', {method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({imageBase64}),signal:AbortSignal.timeout(20000)});
     if (!res.ok) {
       const e = new Error('AI request gagal'); e.status=res.status;
       e.retryAfter = res.headers.get('Retry-After');
@@ -198,6 +199,7 @@ export class KerasDetector {
    * Reset prediction smoothing buffer
    */
   resetSmoothingBuffer() {
+    this.updateAnimalProgress(0, 'Mencari satwa...');
     this.predictionBuffer = [];
     this.lastTargetCenter = null;
     this.missedPredictions = 0;
@@ -357,7 +359,7 @@ export class KerasDetector {
   }
 
   /**
-   * Scan uploaded photo using YOLOv8n -> Crop (+10%) -> EfficientNetB0 (>= 70%)
+   * Scan uploaded photo using YOLOv8n -> Crop (+10%) -> EfficientNetB0 (>= 65%)
    */
   async scanUploadedFile(file) {
     if (this.uploading) return null;
@@ -365,7 +367,7 @@ export class KerasDetector {
     this.resumeScanning();
     const generation = this.generation;
     const active = () => generation === this.generation;
-    const status = message => this.handleDetectionResult({uploadStatus: message});
+    const status = message => this.handleDetectionResult({uploadStatus: message, uploadWorking: ['Menyiapkan foto...', 'Memeriksa foto...', 'Mengenali satwa...'].includes(message)});
     let url, ownsInference = false, stage = 'wait';
     try {
       status('Menyiapkan foto...');
@@ -478,7 +480,7 @@ export class KerasDetector {
     const human=this.detectHumanWithMediaPipe();
     if(human){this.generation++;this.resetSmoothingBuffer();this.currentDetection=human;this.handleDetectionResult(human);this.drawDetectionBox(human);return;}
     if(this.currentDetection?.isHuman)this.currentDetection=null;
-    if(!this.inferenceInFlight && now>=this.nextRequestAt && now-this.lastInferenceAt>=400){
+    if(!this.ocrBusy && !this.sharedUpload && !this.inferenceInFlight && now>=this.nextRequestAt && now-this.lastInferenceAt>=400){
       this.inferenceInFlight=true;this.lastInferenceAt=now;
       this.runSinglePipelineInference().finally(()=>{this.inferenceInFlight=false;});
     }
@@ -524,7 +526,7 @@ export class KerasDetector {
         this.isLocked=true;this.activeAnimalKey=d.key;this.drawDetectionBox(this.currentDetection);this.handleDetectionResult(this.currentDetection);
       } else {
         this.currentDetection={...d,key:null,unstable:true,lockProgress:count/required,visualAt:now};
-        this.handleDetectionResult({scanning:true,validCount:count});
+        this.handleDetectionResult({scanning:true,validCount:count,requiredCount:required});
       }
     }catch(e){if(generation===this.generation)this.reportError(e);}
   }
@@ -712,12 +714,31 @@ export class KerasDetector {
     this.ctx.fillText(label, boxX + 22, Math.max(18, boxY - 11));
   }
 
+  updateAnimalProgress(value, label) {
+    const bar = document.getElementById('animal-scan-progress');
+    const text = document.getElementById('animal-scan-progress-label');
+    const percent = document.getElementById('animal-scan-progress-percent');
+    if (bar) { if (value === null) bar.removeAttribute('value'); else bar.value = value; }
+    if (text) text.textContent = label;
+    if (percent) percent.textContent = value === null ? '…' : `${value}%`;
+  }
+
   handleDetectionResult(detection) {
     if (!detection) return;
+    if (detection.uploadStatus) this.updateAnimalProgress(detection.uploadWorking ? null : 0, detection.uploadStatus);
+    else if (detection.modelError) this.updateAnimalProgress(0, detection.modelError);
+    else if (detection.isHuman) this.updateAnimalProgress(0, 'Arahkan kamera ke satwa');
+    else if (detection.scanning) {
+      const count = detection.validCount || 0;
+      const required = detection.requiredCount || 3;
+      this.updateAnimalProgress(Math.round(100 * count / required), count ? `Validasi satwa (${count}/${required})` : 'Mengenali satwa...');
+    } else if (detection.key && this.isLocked) this.updateAnimalProgress(100, 'Satwa dikenali');
+    else this.updateAnimalProgress(0, 'Mencari satwa...');
     this.onAnimalDetected(detection);
   }
 
   stopCamera() {
+    this.updateAnimalProgress(0, 'Mencari satwa...');
     this.visualBox = null;
     this.generation++;
     this.lastVideoTime=-1; this.lastHuman=null;

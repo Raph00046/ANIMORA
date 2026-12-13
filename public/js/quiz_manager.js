@@ -5,7 +5,7 @@
  * - Fallbacks to verified local scientific bank if offline
  */
 
-import { explorationEndCode } from './db.js';
+import { explorationEndCode, stateFetch } from './db.js';
 import { ANIMALS } from './animals_data.js';
 
 import { sounds } from './audio_fx.js';
@@ -49,7 +49,7 @@ export class QuizManager {
 
     this.sessionId = null;
     try {
-      const response = await fetch('/api/quiz/generate',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({animalKey,count:2}),signal:AbortSignal.timeout(15000)});
+      const response = await stateFetch('/api/quiz/generate',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({animalKey,count:2}),signal:AbortSignal.timeout(15000)});
       if(response.status===401){window.dispatchEvent(new Event('animora-session-expired'));return;}
       const data=await response.json();
       if(response.status===409 && (['EXPLORATION_EXPIRED', 'EXPLORATION_COMPLETED'].includes(explorationEndCode(data)))){
@@ -63,7 +63,7 @@ export class QuizManager {
       const answered = Array.isArray(data.answeredQuestions) ? data.answeredQuestions : [];
       this.currentQuestionIndex = answered.includes(0) && !answered.includes(1) ? 1 : 0;
       if (data.exploration) {
-        window.dispatchEvent(new CustomEvent('animora-exploration-updated',{detail:{exploration:data.exploration}}));
+        window.dispatchEvent(new CustomEvent('animora-exploration-updated',{detail:data}));
       }
       this.renderQuestion();
     }catch(e){this.renderFailure(e.message);}
@@ -173,7 +173,7 @@ export class QuizManager {
     submitBtn.textContent='Memvalidasi jawaban...';
     let result;
     try {
-      const response=await fetch('/api/quiz/answer',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:this.sessionId,questionIndex:this.currentQuestionIndex,selectedOption:this.selectedOption}),signal:AbortSignal.timeout(15000)});
+      const response=await stateFetch('/api/quiz/answer',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:this.sessionId,questionIndex:this.currentQuestionIndex,selectedOption:this.selectedOption}),signal:AbortSignal.timeout(15000)});
       if(response.status===401){window.dispatchEvent(new Event('animora-session-expired'));return;}
       result=await response.json();
       if(response.status===409 && (['EXPLORATION_EXPIRED', 'EXPLORATION_COMPLETED'].includes(explorationEndCode(result)))){

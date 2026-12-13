@@ -1,46 +1,157 @@
 import crypto from 'node:crypto';
-import { supabase } from '../supabase.js';
 
 // ==========================================
-// AUTHENTICATION CONFIGURATION
+// CONFIGURATION
 // ==========================================
 
 const COOKIE_NAME =
     process.env.AUTH_COOKIE_NAME || 'animora_session';
 
-const SESSION_DAYS =
-    Number(process.env.AUTH_SESSION_DAYS || 7);
+const TEST_USER_ID = 'animora_internal_tester_v1';
 
-const IS_PRODUCTION =
-    process.env.NODE_ENV === 'production' ||
-    process.env.VERCEL === '1';
+const RATE_LIMIT = 3;
+const RATE_WINDOW_MS = 1000;
+const MAX_RATE_ENTRIES = 10000;
 
-if (!Number.isInteger(SESSION_DAYS) ||
-    SESSION_DAYS < 1 || SESSION_DAYS > 30) {
-    throw new Error('Invalid AUTH_SESSION_DAYS');
+const rateCache = new Map();
+
+function getSecret() {
+    const secret = process.env.AUTH_SESSION_SECRET;
+
+    if (!secret || secret.length < 32) {
+        throw new Error('AUTH_SESSION_SECRET is missing or invalid');
+    }
+
+    return secret;
 }
 
-const COOKIE_OPTIONS = {
-    httpOnly: true,
-    secure: IS_PRODUCTION,
-    sameSite: 'lax',
-    path: '/'
-};
-
-// ==========================================
-// TOKEN UTILITIES
-// ==========================================
-
-function generateToken() {
-    return crypto.randomBytes(32).toString('hex');
+function getCookieOptions() {
+    return {
+        httpOnly: true,
+        secure:
+            process.env.NODE_ENV === 'production' ||
+            process.env.VERCEL === '1',
+        sameSite: 'lax',
+        path: '/'
+    };
 }
 
-function hashToken(token) {
+function getSessionDuration() {
+    const days = Number(process.env.AUTH_SESSION_DAYS || 1);
+
+    if (!Number.isInteger(days) || days < 1 || days > 30) {
+        throw new Error('Invalid AUTH_SESSION_DAYS');
+    }
+
+    return days * 24 * 60 * 60 * 1000;
+}
+
+function isTestEnabled() {
+    return (
+        process.env.NODE_ENV !== 'production' &&
+        process.env.VERCEL !== '1' &&
+        process.env.ANIMORA_TEST_MODE === 'true'
+    );
+}
+
+// ==========================================
+// SIGNED TOKEN
+// ==========================================
+
+function sign(value) {
     return crypto
-        .createHash('sha256')
-        .update(token)
-        .digest('hex');
+        .createHmac('sha256', getSecret())
+        .update('animora-auth-v1.' + value)
+        .digest('base64url');
 }
+
+function createToken(payload) {
+    const encoded = Buffer
+        .from(JSON.stringify(payload), 'utf8')
+        .toString('base64url');
+
+    return `${encoded}.${sign(encoded)}`;
+}
+
+function verifyToken(token) {
+    if (
+        typeof token !== 'string' ||
+        token.length > 4096
+    ) {
+        return null;
+    }
+
+    const parts = token.split('.');
+
+    if (parts.length !== 2) {
+        return null;
+    }
+
+    const [encoded, signature] = parts;
+
+    if (
+        !/^[A-Za-z0-9_-]+$/.test(encoded) ||
+        !/^[A-Za-z0-9_-]{43}$/.test(signature)
+    ) {
+        return null;
+    }
+
+    const expected = Buffer.from(sign(encoded));
+    const received = Buffer.from(signature);
+
+    if (
+        expected.length !== received.length ||
+        !crypto.timingSafeEqual(expected, received)
+    ) {
+        return null;
+    }
+
+    try {
+        const payload = JSON.parse(
+            Buffer.from(encoded, 'base64url').toString('utf8')
+        );
+
+        if (
+            payload.version !== 1 ||
+            payload.postId !== 5 ||
+            typeof payload.sessionId !== 'string' ||
+            !Number.isSafeInteger(payload.exp) ||
+            payload.exp <= Date.now() ||
+            typeof payload.displayName !== 'string'
+        ) {
+            return null;
+        }
+
+        if (payload.provider === 'test') {
+            if (
+                !isTestEnabled() ||
+                payload.userId !== TEST_USER_ID ||
+                payload.visitorId !== null
+            ) {
+                return null;
+            }
+        } else if (payload.provider === 'nesamate') {
+            if (
+                !Number.isSafeInteger(payload.visitorId) ||
+                payload.visitorId <= 0 ||
+                payload.userId !== String(payload.visitorId)
+            ) {
+                return null;
+            }
+        } else {
+            return null;
+        }
+
+        return payload;
+
+    } catch {
+        return null;
+    }
+}
+
+// ==========================================
+// READ COOKIE
+// ==========================================
 
 function getSessionToken(req) {
     const cookies = req.headers.cookie || '';
@@ -59,9 +170,11 @@ function getSessionToken(req) {
             .trim();
 
         if (name === COOKIE_NAME) {
-            return /^[a-f0-9]{64}$/.test(value)
-                ? value
-                : null;
+            try {
+                return decodeURIComponent(value);
+            } catch {
+                return null;
+            }
         }
     }
 
@@ -72,41 +185,84 @@ function getSessionToken(req) {
 // CREATE SESSION
 // ==========================================
 
-export async function createSession(userId, res) {
-    const token = generateToken();
-    const tokenHash = hashToken(token);
+export async function createSession(identity, res) {
+    const isTest = identity?.provider === 'test';
 
-    const expiresAt = new Date(
-        Date.now() +
-        SESSION_DAYS * 24 * 60 * 60 * 1000
-    );
+    if (isTest && !isTestEnabled()) {
+        throw new Error('Testing session is disabled');
+    }
 
-    const { data, error } = await supabase
-        .from('auth_sessions')
-        .insert({
-            user_id: userId,
-            token_hash: tokenHash,
-            expires_at: expiresAt.toISOString()
-        })
-        .select('id, user_id, expires_at')
-        .single();
+    const visitorId = isTest
+        ? null
+        : identity?.visitor_id;
 
-    if (error) throw error;
+    if (
+        !isTest &&
+        (
+            !Number.isSafeInteger(visitorId) ||
+            visitorId <= 0
+        )
+    ) {
+        throw new Error('Invalid visitor identity');
+    }
+
+    const displayName = isTest
+        ? 'ANIMORA Tester'
+        : String(identity.display_name || '').trim();
+
+    if (!displayName || displayName.length > 200) {
+        throw new Error('Invalid display name');
+    }
+
+    const now = Date.now();
+    const expiresAt = now + getSessionDuration();
+
+    const payload = {
+        version: 1,
+        postId: 5,
+
+        sessionId: crypto.randomUUID(),
+
+        userId: isTest
+            ? TEST_USER_ID
+            : String(visitorId),
+
+        visitorId,
+        displayName,
+
+        provider: isTest
+            ? 'test'
+            : 'nesamate',
+
+        iat: now,
+        exp: expiresAt
+    };
+
+    const token = createToken(payload);
 
     res.cookie(COOKIE_NAME, token, {
-        ...COOKIE_OPTIONS,
-        expires: expiresAt
+        ...getCookieOptions(),
+        expires: new Date(expiresAt)
     });
 
-    return data;
+    return {
+        id: payload.sessionId,
+        user_id: payload.userId,
+        visitor_id: payload.visitorId,
+        display_name: payload.displayName,
+        expires_at: new Date(expiresAt).toISOString()
+    };
 }
 
 // ==========================================
-// CLEAR SESSION COOKIE
+// CLEAR SESSION
 // ==========================================
 
 export function clearSessionCookie(res) {
-    res.clearCookie(COOKIE_NAME, COOKIE_OPTIONS);
+    res.clearCookie(
+        COOKIE_NAME,
+        getCookieOptions()
+    );
 }
 
 // ==========================================
@@ -123,17 +279,7 @@ export async function requireAuth(req, res, next) {
             });
         }
 
-        const tokenHash = hashToken(token);
-
-        const { data: session, error } = await supabase
-            .from('auth_sessions')
-            .select('id, user_id, expires_at, profile:users!inner(role,auth_provider,nesamate_visitor_id)')
-            .eq('token_hash', tokenHash)
-            .is('revoked_at', null)
-            .gt('expires_at', new Date().toISOString())
-            .maybeSingle();
-
-        if (error) throw error;
+        const session = verifyToken(token);
 
         if (!session) {
             clearSessionCookie(res);
@@ -144,17 +290,31 @@ export async function requireAuth(req, res, next) {
         }
 
         req.auth = {
-            sessionId: session.id,
-            userId: session.user_id,
-            expiresAt: session.expires_at,
-            profile: session.profile
+            sessionId: session.sessionId,
+            userId: session.userId,
+
+            visitorId: session.visitorId,
+            displayName: session.displayName,
+
+            expiresAt: new Date(
+                session.exp
+            ).toISOString(),
+
+            profile: {
+                id: session.userId,
+                name: session.displayName,
+                display_name: session.displayName,
+                role: 'user',
+                auth_provider: session.provider,
+                nesamate_visitor_id: session.visitorId
+            }
         };
 
-        next();
+        return next();
 
     } catch (error) {
         console.error(
-            '[AUTH] Session validation failed:',
+            '[AUTH]',
             error.message
         );
 
@@ -165,64 +325,128 @@ export async function requireAuth(req, res, next) {
 }
 
 // ==========================================
-// REVOKE SESSION
+// LOGOUT
 // ==========================================
 
 export async function revokeSession(req, res) {
-    const token = getSessionToken(req);
-
-    if (token) {
-        const tokenHash = hashToken(token);
-
-        const { error } = await supabase
-            .from('auth_sessions')
-            .update({
-                revoked_at: new Date().toISOString()
-            })
-            .eq('token_hash', tokenHash)
-            .is('revoked_at', null);
-
-        if (error) throw error;
-    }
-
     clearSessionCookie(res);
 }
 
-// Scanner-only gate: one database round trip, no cached authorization.
-export async function validateScannerRequest(req, res, next, allowTest) {
-    try {
-        const token = getSessionToken(req);
-        if (!token) return res.status(401).json({error:'Authentication required'});
-        const {data, error} = await supabase.rpc('validate_scanner_request', {
-            p_token_hash: hashToken(token), p_allow_test: allowTest === true
-        });
-        if (error) throw error;
-        switch (data?.result) {
-            case 'invalid_session':
-                clearSessionCookie(res);
-                return res.status(401).json({error:'Invalid or expired session'});
-            case 'test_disabled':
-                return res.status(401).json({error:'Sesi testing dinonaktifkan'});
-            case 'provider_denied':
-                return res.status(401).json({error:'Silakan masuk melalui aplikasi NesaMate'});
-            case 'ended': {
-                const exploration = data.exploration;
-                const timeout = exploration.status === 'expired' || exploration.completionReason === 'timeout';
-                return res.status(409).json({error:timeout?'Waktu eksplorasi telah habis.':'Seluruh misi eksplorasi telah selesai.',code:timeout?'EXPLORATION_EXPIRED':'EXPLORATION_COMPLETED',exploration});
-            }
-            case 'rate_limited':
-                res.setHeader('Retry-After','1');
-                return res.status(429).json({error:'Too many AI requests'});
-            case 'allowed':
-                if (!data.auth?.userId || !data.auth?.sessionId || !data.auth?.profile || !data.exploration) throw new Error('Invalid scanner authorization response');
-                req.auth = data.auth;
-                req.explorationState = data.exploration;
-                req.scanTiming.gate = performance.now() - req.scanTiming.start;
-                return next();
-            default: throw new Error('Invalid scanner authorization result');
-        }
-    } catch (error) {
-        console.error('[SCANNER AUTH]', error.message);
-        return res.status(503).json({error:'Layanan validasi scanner tidak tersedia.'});
+// ==========================================
+// IN-MEMORY RATE LIMIT
+// ==========================================
+
+let lastCleanup = 0;
+
+function cleanupRateCache(now) {
+    if (now - lastCleanup < 1000) {
+        return;
     }
+
+    lastCleanup = now;
+
+    for (const [key, timestamps] of rateCache) {
+        const active = timestamps.filter(
+            time => now - time < RATE_WINDOW_MS
+        );
+
+        if (active.length === 0) {
+            rateCache.delete(key);
+        } else {
+            rateCache.set(key, active);
+        }
+    }
+}
+
+export function consumeRateLimit(key) {
+    const now = Date.now();
+
+    cleanupRateCache(now);
+
+    const timestamps = (
+        rateCache.get(key) || []
+    ).filter(
+        time => now - time < RATE_WINDOW_MS
+    );
+
+    if (timestamps.length >= RATE_LIMIT) {
+        return false;
+    }
+
+    if (
+        !rateCache.has(key) &&
+        rateCache.size >= MAX_RATE_ENTRIES
+    ) {
+        return false;
+    }
+
+    timestamps.push(now);
+
+    rateCache.set(key, timestamps);
+
+    return true;
+}
+
+export function limitAI(req, res, next) {
+    if (!req.auth?.userId) {
+        return res.status(401).json({
+            error: 'Authentication required'
+        });
+    }
+
+    const key = `ai:${req.auth.userId}`;
+
+    if (!consumeRateLimit(key)) {
+        res.setHeader('Retry-After', '1');
+
+        return res.status(429).json({
+            error: 'Too many AI requests',
+            code: 'RATE_LIMITED'
+        });
+    }
+
+    return next();
+}
+
+// ==========================================
+// SCANNER AUTHORIZATION
+// ==========================================
+
+export async function validateScannerRequest(
+    req,
+    res,
+    next,
+    allowTest = false
+) {
+    return requireAuth(req, res, () => {
+        const profile = req.auth.profile;
+
+        if (
+            profile.auth_provider === 'test' &&
+            !allowTest
+        ) {
+            return res.status(401).json({
+                error: 'Sesi testing dinonaktifkan'
+            });
+        }
+
+        if (
+            profile.auth_provider !== 'nesamate' &&
+            profile.auth_provider !== 'test'
+        ) {
+            return res.status(401).json({
+                error: 'Silakan masuk melalui NesaMate'
+            });
+        }
+
+        return limitAI(req, res, () => {
+            if (req.scanTiming) {
+                req.scanTiming.gate =
+                    performance.now() -
+                    req.scanTiming.start;
+            }
+
+            return next();
+        });
+    });
 }
