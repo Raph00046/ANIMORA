@@ -44,9 +44,10 @@ function saveState(data) {
 // Serialize state-changing requests to avoid overwriting newer state in this tab.
 export function stateFetch(url, options = {}) {
   const run = async () => {
+    const { timeoutMs, ...fetchOptions } = options;
     const headers = new Headers(options.headers || {});
     if (stateToken) headers.set('X-Animora-State', stateToken);
-    const response = await fetch(url, {...options, headers, credentials:'same-origin', cache:'no-store'});
+    const response = await fetch(url, {...fetchOptions, ...(timeoutMs != null && !fetchOptions.signal ? {signal: AbortSignal.timeout(timeoutMs)} : {}), headers, credentials:'same-origin', cache:'no-store'});
     const data = await response.clone().json().catch(() => null);
     if (!/^\/api\/(scanner|keras|ocr)\//.test(url)) saveState(data);
     return response;
@@ -115,7 +116,7 @@ export async function fetchExplorationState() {
   const res = await stateFetch('/api/exploration/state', {
     credentials: 'same-origin',
     cache: 'no-store',
-    signal: AbortSignal.timeout(10000)
+    timeoutMs: 10000
   });
   if (res.status === 401) {
     window.dispatchEvent(new Event('animora-session-expired'));
@@ -133,7 +134,7 @@ export async function recordAnimalScan(animalKey) {
     cache: 'no-store',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ animalKey }),
-    signal: AbortSignal.timeout(10000)
+    timeoutMs: 10000
   });
   if (res.status === 401) {
     window.dispatchEvent(new Event('animora-session-expired'));
@@ -151,7 +152,7 @@ export async function syncCompletedToNesaMate() {
     cache: 'no-store',
     headers: { 'Content-Type': 'application/json' },
     body: '{}',
-    signal: AbortSignal.timeout(12000)
+    timeoutMs: 12000
   });
   if (res.status === 401) {
     window.dispatchEvent(new Event('animora-session-expired'));
@@ -163,7 +164,7 @@ export async function syncCompletedToNesaMate() {
 }
 
 export async function selectGameMode(mode) {
- const res = await stateFetch('/api/game/mode',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode}),signal:AbortSignal.timeout(20000)});
+ const res = await stateFetch('/api/game/mode',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode}),timeoutMs: 20000});
  if(res.status===401){window.dispatchEvent(new Event('animora-session-expired'));return null;}
  const data=await res.json();
  if(!res.ok && !data.exploration?.gameMode) throw new Error(data.error || 'Gagal memilih mode.');

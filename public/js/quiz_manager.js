@@ -49,7 +49,7 @@ export class QuizManager {
 
     this.sessionId = null;
     try {
-      const response = await stateFetch('/api/quiz/generate',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({animalKey,count:2}),signal:AbortSignal.timeout(15000)});
+      const response = await stateFetch('/api/quiz/generate',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({animalKey,count:2}),timeoutMs:15000});
       if(response.status===401){window.dispatchEvent(new Event('animora-session-expired'));return;}
       const data=await response.json();
       if(response.status===409 && (['EXPLORATION_EXPIRED', 'EXPLORATION_COMPLETED'].includes(explorationEndCode(data)))){
@@ -66,7 +66,7 @@ export class QuizManager {
         window.dispatchEvent(new CustomEvent('animora-exploration-updated',{detail:data}));
       }
       this.renderQuestion();
-    }catch(e){this.renderFailure(e.message);}
+    }catch(e){this.renderFailure(e.name === 'TimeoutError' || e.name === 'AbortError' || e instanceof TypeError ? 'Koneksi ke server terganggu. Kembali ke pemindai untuk melanjutkan kuis. Timer Quest tetap berjalan.' : e.message);}
   }
 
   renderFailure(message){
@@ -173,7 +173,7 @@ export class QuizManager {
     submitBtn.textContent='Memvalidasi jawaban...';
     let result;
     try {
-      const response=await stateFetch('/api/quiz/answer',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:this.sessionId,questionIndex:this.currentQuestionIndex,selectedOption:this.selectedOption}),signal:AbortSignal.timeout(15000)});
+      const response=await stateFetch('/api/quiz/answer',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:this.sessionId,questionIndex:this.currentQuestionIndex,selectedOption:this.selectedOption}),timeoutMs:15000});
       if(response.status===401){window.dispatchEvent(new Event('animora-session-expired'));return;}
       result=await response.json();
       if(response.status===409 && (['EXPLORATION_EXPIRED', 'EXPLORATION_COMPLETED'].includes(explorationEndCode(result)))){
@@ -181,7 +181,7 @@ export class QuizManager {
         return;
       }
       if(!response.ok)throw new Error(result.error||'Validasi gagal');
-    }catch(e){this.renderFailure(e.message);return;}
+    }catch(e){this.renderFailure(e.name === 'TimeoutError' || e.name === 'AbortError' || e instanceof TypeError ? 'Koneksi ke server terganggu. Kembali ke pemindai untuk melanjutkan kuis. Timer Quest tetap berjalan.' : e.message);return;}
     this.latestResult=result;
     window.dispatchEvent(new CustomEvent('animora-exploration-updated',{detail:result}));
     const isCorrect=result.correct===true;

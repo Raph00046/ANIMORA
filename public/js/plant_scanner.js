@@ -47,7 +47,7 @@ export class PlantScanner {
       if(!this.active(g)||!valid()||!recognized.matched||!plant||this.app.scanRecordingInFlight)return false;
       d.resumeScanning();d.isLocked=true;const lockGeneration=d.generation;this.app.scanRecordingInFlight=true;
       try{
-        const r=await stateFetch('/api/exploration/plant-scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({itemKey:plant.key}),signal:AbortSignal.timeout(15000)});
+        const r=await stateFetch('/api/exploration/plant-scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({itemKey:plant.key}),timeoutMs:15000});
         if(r.status===401){window.dispatchEvent(new Event('animora-session-expired'));return false;}
         const result=await r.json();if(!this.active(g)||d.generation!==lockGeneration)return false;
         if(!r.ok||!result.allowed)throw new Error(result.error||'Koleksi gagal disimpan');
