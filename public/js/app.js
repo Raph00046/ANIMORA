@@ -1254,6 +1254,7 @@ class App {
           : 'Lanjut ke Kuis Edukasi 🎯';
       }
       await this.arManager.init();
+      if (this.currentPage !== 'ar') return;
       await this.arManager.start(this.activeAnimalKey);
     } else if (pageName === 'quiz') {
       await this.quizManager.startQuiz(this.activeAnimalKey);

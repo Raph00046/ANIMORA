@@ -26,6 +26,7 @@ export class ARCompanionManager {
     this.currentModelObj = null;
 
     this.stream = null;
+    this.startGeneration = 0;
     this.animFrameId = null;
     this.clock = new THREE.Clock();
 
@@ -272,6 +273,10 @@ export class ARCompanionManager {
    * Start Front Camera and Companion Rendering Loop
    */
   async start(animalKey = null) {
+    this.stop();
+    const generation = this.startGeneration;
+    this.lastVideoTime = -1;
+    this.lastFaceAt = -Infinity;
     if (animalKey) {
       this.currentAnimalKey = animalKey;
     }
@@ -280,7 +285,7 @@ export class ARCompanionManager {
     this.loadAnimalModel(this.currentAnimalKey);
 
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: 'user',
           width: { ideal: 640 },
@@ -290,13 +295,23 @@ export class ARCompanionManager {
         audio: false
       });
 
-      this.videoElement.srcObject = this.stream;
+      if (generation !== this.startGeneration) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      this.stream = stream;
+      this.videoElement.srcObject = stream;
       await this.videoElement.play();
+      if (generation !== this.startGeneration) return;
 
       this.isTracking = true;
       this.onResize();
       this.renderLoop();
     } catch (err) {
+      if (generation !== this.startGeneration) return;
+      this.stream?.getTracks().forEach(track => track.stop());
+      this.stream = null;
+      this.videoElement.srcObject = null;
       console.error('Camera access error:', err);
       // Even if camera denied, keep 3D model visible in fallback mode
       this.isTracking = true;
@@ -458,6 +473,7 @@ export class ARCompanionManager {
   }
 
   stop() {
+    this.startGeneration++;
     this.isTracking = false;
     if (this.animFrameId) {
       cancelAnimationFrame(this.animFrameId);
@@ -468,5 +484,6 @@ export class ARCompanionManager {
       this.stream.getTracks().forEach((track) => track.stop());
       this.stream = null;
     }
+    if (this.videoElement) this.videoElement.srcObject = null;
   }
 }
